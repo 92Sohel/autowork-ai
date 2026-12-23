@@ -640,6 +640,7 @@ async function renderJobs(el, freelanceOnly) {
               <td class="muted">${esc(j.salary_raw || j.budget_raw || "Unlisted")}</td>
               <td>
                 <div class="row">
+                  ${j.apply_url ? `<a class="btn btn-sm btn-success" href="${esc(j.apply_url)}" target="_blank" rel="noopener noreferrer">Apply ↗</a>` : ""}
                   <button class="btn btn-sm" onclick="viewJobModal(${j.id})">Inspect</button>
                   ${!m.hard_rejected ? `<button class="btn btn-sm btn-primary" onclick="prepareApp(${j.id})">Prepare</button>` : ""}
                 </div>
@@ -708,7 +709,7 @@ window.viewJobModal = async (id) => {
   const j = await api(`/api/jobs/${id}`);
   const m = j.match || {};
   openModal(j.title, `
-    <p><b>${esc(j.company)}</b> · <code>${esc(j.platform)}</code> · ${esc(j.location_raw)} ${j.source_url ? `· <a href="${esc(j.source_url)}" target="_blank">Open Source</a>` : ""}</p>
+    <p><b>${esc(j.company)}</b> · <code>${esc(j.platform)}</code> · ${esc(j.location_raw)} ${j.apply_url ? `· <a class="btn btn-sm btn-success" href="${esc(j.apply_url)}" target="_blank" rel="noopener noreferrer">Open Job &amp; Apply Manually ↗</a>` : ""}</p>
     ${m.hard_rejected ? `<div class="alert alert-error"><b>HARD REJECTED:</b> ${esc((m.rejection_reasons || []).join(" | "))}</div>` : `<div class="alert alert-ok"><b>Recommended Strategy:</b> ${esc(m.recommended_strategy)}</div>`}
     <h4>Match Score Across Every Uploaded Resume</h4>
     <div class="table-wrap"><table>
@@ -771,6 +772,7 @@ async function renderMatching(el) {
             </tbody>
           </table></div>
           <div class="row mt-12">
+            ${j.apply_url ? `<a class="btn btn-sm btn-success" href="${esc(j.apply_url)}" target="_blank" rel="noopener noreferrer">Apply ↗</a>` : ""}
             <button class="btn btn-sm" onclick="viewJobModal(${j.id})">Full Breakdown</button>
             ${!m.hard_rejected ? `<button class="btn btn-sm btn-primary" onclick="prepareApp(${j.id})">Prepare Application</button>` : ""}
           </div>
@@ -808,6 +810,7 @@ async function renderTracker(el) {
               <td>${a.verified_submission ? `<span class="badge badge-success">Verified</span>` : `<span class="badge badge-muted">No</span>`}</td>
               <td class="muted">${a.updated_at ? new Date(a.updated_at).toLocaleDateString() : ""}</td>
               <td><div class="row">
+                ${a.job?.apply_url ? `<a class="btn btn-sm btn-success" href="${esc(a.job.apply_url)}" target="_blank" rel="noopener noreferrer">Apply ↗</a>` : ""}
                 <button class="btn btn-sm" onclick="openAppDetail(${a.id})">Review</button>
                 <button class="btn btn-sm btn-primary" onclick="runPlaywright(${a.id})">Auto-Fill Form</button>
               </div></td>
@@ -824,7 +827,7 @@ window.openAppDetail = (id) => {
   const a = (state.cache.apps || []).find((x) => x.id === id);
   if (!a) return;
   openModal(`Application #${a.id}: ${a.job?.title}`, `
-    <p><b>Company:</b> ${esc(a.job?.company)} · <b>Resume:</b> ${esc(a.resume_label)} · <b>Status:</b> ${statusBadge(a.status)}</p>
+    <p><b>Company:</b> ${esc(a.job?.company)} · <b>Resume:</b> ${esc(a.resume_label)} · <b>Status:</b> ${statusBadge(a.status)} ${a.job?.apply_url ? `· <a class="btn btn-sm btn-success" href="${esc(a.job.apply_url)}" target="_blank" rel="noopener noreferrer">Open Job Link ↗</a>` : ""}</p>
     ${a.blocked_reason ? `<div class="alert alert-warn">${esc(a.blocked_reason)}</div>` : ""}
     ${a.external_reference ? `<div class="alert alert-ok">Confirmation Reference: <b>${esc(a.external_reference)}</b></div>` : ""}
     ${a.rate_recommendation ? `<p><b>Rate Recommendation:</b> ${esc(a.rate_recommendation)}</p>` : ""}
@@ -884,33 +887,88 @@ async function renderGenerator(el) {
   });
 }
 
-// ==================== 9. WEBSITE INTEGRATIONS ====================
+// ==================== 9. WEBSITE INTEGRATIONS (ALL 100 PDF PLATFORMS) ====================
 async function renderPlatforms(el) {
   const data = await api("/api/platforms");
-  const groups = { remote: "Remote-Specific Platforms", general: "General Job Portals", freelance: "Freelancing Platforms", ai_task: "AI Task, Evaluation & Research" };
-  el.innerHTML = Object.entries(groups).map(([key, title]) => {
-    const rows = data.items.filter((p) => p.category === key);
-    return `
-      <div class="card mb-12">
-        <div class="card-header"><h3>${title} (${rows.length})</h3></div>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Platform</th><th>Honest Status</th><th>Method</th><th>Auth / Paid Credits</th><th>Enabled</th><th>Notes</th></tr></thead>
-          <tbody>
-            ${rows.map((p) => `
-              <tr>
-                <td><b>${esc(p.name)}</b></td>
-                <td>${statusBadge(p.integration_status)}</td>
-                <td><code>${esc(p.discovery_method)}</code></td>
-                <td class="muted">${p.requires_auth ? "Auth" : "Public"} ${p.has_paid_credits ? "· <b>Paid credits</b>" : ""}</td>
-                <td><input type="checkbox" ${p.enabled?"checked":""} onchange="togglePlatform('${p.slug}', this.checked)" style="width:auto"/></td>
-                <td class="muted">${esc(p.notes)}</td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table></div>
+  const groups = {
+    remote: "1. International Remote-Job Platforms",
+    general: "2. General Job Boards with Remote Filters",
+    india: "3. India-Focused Job Platforms",
+    freelance: "4. Freelance Marketplaces",
+    ai_task: "5. AI Training, Data Annotation, Testing & Research",
+    specialist: "6. Specialist & Niche Remote Platforms",
+  };
+  const allItems = data.items || [];
+  const pdfCount = allItems.filter((p) => p.slug !== "mock_portal").length;
+
+  el.innerHTML = `
+    <div class="card mb-12">
+      <div class="row">
+        <input id="pl-search" placeholder="Search all ${pdfCount} platforms by name or notes…" style="max-width:280px" />
+        <select id="pl-cat" style="max-width:230px">
+          <option value="">All Categories (${allItems.length})</option>
+          ${Object.entries(groups).map(([k, t]) => `<option value="${k}">${t} (${allItems.filter((p) => p.category === k).length})</option>`).join("")}
+        </select>
+        <select id="pl-status" style="max-width:170px">
+          <option value="">All Statuses</option>
+          <option value="working_api">Working API</option>
+          <option value="working_rss">Working RSS</option>
+          <option value="manual_only">Manual Only</option>
+        </select>
+        <label class="checkbox-row" style="margin:0"><input type="checkbox" id="pl-shortlist" /> PDF Starter Shortlist Only</label>
+        <div class="spacer"></div>
+        <span class="badge badge-info">${pdfCount} PDF Directory Platforms</span>
       </div>
-    `;
-  }).join("");
+      <p class="muted mt-12">Click <b>Open / Apply ↗</b> on any platform to jump straight to its job board and apply manually. Platforms marked <code>working_api</code> / <code>working_rss</code> also sync automatically in Job Discovery. Verify India residency, remote-only status, and never pay to secure a job.</p>
+    </div>
+    <div id="platforms-list"></div>
+  `;
+
+  function draw() {
+    const q = ($("#pl-search").value || "").trim().toLowerCase();
+    const cat = $("#pl-cat").value;
+    const st = $("#pl-status").value;
+    const shortlistOnly = $("#pl-shortlist").checked;
+
+    const filtered = allItems.filter((p) => {
+      if (cat && p.category !== cat) return false;
+      if (st && p.integration_status !== st) return false;
+      if (shortlistOnly && !p.is_starter_shortlist) return false;
+      if (q && !p.name.toLowerCase().includes(q) && !p.notes.toLowerCase().includes(q) && !p.base_url.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    $("#platforms-list").innerHTML = Object.entries(groups).map(([key, title]) => {
+      const rows = filtered.filter((p) => p.category === key);
+      if (!rows.length) return "";
+      return `
+        <div class="card mb-12">
+          <div class="card-header"><h3>${title} (${rows.length})</h3></div>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Platform</th><th>Direct Link</th><th>Honest Status</th><th>Auth / Fees</th><th>Sync</th><th>Notes</th></tr></thead>
+            <tbody>
+              ${rows.map((p) => `
+                <tr>
+                  <td><b>${esc(p.name)}</b> ${p.is_starter_shortlist ? `<span class="badge badge-warning">Starter</span>` : ""}</td>
+                  <td>${p.base_url ? `<a class="btn btn-sm btn-success" href="${esc(p.base_url)}" target="_blank" rel="noopener noreferrer">Open / Apply ↗</a>` : "—"}</td>
+                  <td>${statusBadge(p.integration_status)}<div class="muted"><code>${esc(p.discovery_method)}</code></div></td>
+                  <td class="muted">${p.requires_auth ? "Login" : "Public"}${p.has_paid_credits ? " · <b>Credits/Fees</b>" : ""}</td>
+                  <td><input type="checkbox" ${p.enabled?"checked":""} onchange="togglePlatform('${p.slug}', this.checked)" style="width:auto" title="Enable/disable automated sync"/></td>
+                  <td class="muted">${esc(p.notes)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table></div>
+        </div>
+      `;
+    }).join("") || `<div class="card"><p class="muted">No platforms match your current filter.</p></div>`;
+  }
+
+  ["pl-search", "pl-cat", "pl-status", "pl-shortlist"].forEach((id) => {
+    const node = $("#" + id);
+    node.addEventListener(id === "pl-search" ? "input" : "change", draw);
+  });
+  draw();
 }
 window.togglePlatform = async (slug, enabled) => { await api(`/api/platforms/${slug}`, { method: "PATCH", body: { enabled } }); toast(`${slug} ${enabled ? "enabled" : "disabled"}.`); };
 
@@ -923,9 +981,19 @@ async function renderOllama(el) {
     <div class="grid grid-2">
       <div class="card">
         <div class="card-header"><h3>Ollama Server Settings</h3>${h.connected ? `<span class="badge badge-success">Connected</span>` : `<span class="badge badge-danger">Disconnected</span>`}</div>
+        <div class="alert alert-warn" style="font-size:12px">
+          <b>Using <code>:cloud</code> / <code>-cloud</code> models (e.g. <code>glm-5.3-flash:cloud</code>)?</b><br/>
+          • <b>Via local Ollama (<code>http://localhost:11434</code>):</b> run <code>ollama signin</code> and <code>ollama pull &lt;model&gt;:cloud</code>, then click <b>Run Live Generation Test</b>.<br/>
+          • <b>Via direct Ollama Cloud (<code>https://ollama.com</code>):</b> paste your Ollama API key below (stored encrypted).
+        </div>
+        ${h.notice ? `<div class="alert alert-ok" style="font-size:12px">${esc(h.notice)}</div>` : ""}
         <form id="ollama-form">
-          <label>Ollama Server URL (Local dev or cloud endpoint)<input id="ol-url" value="${esc(c.ollama_base_url)}" required/></label>
-          <label>Model Name (choose installed or type any compatible model)<input id="ol-model" list="ol-models" value="${esc(c.ollama_model)}" placeholder="e.g. llama3.2, qwen2.5, gemma2, deepseek-r1"/><datalist id="ol-models">${(h.models || []).map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist></label>
+          <label>Ollama Server URL (Local dev or <code>https://ollama.com</code>)<input id="ol-url" value="${esc(c.ollama_base_url)}" required/></label>
+          <label>Model Name (choose installed or type any local or <code>:cloud</code> model)<input id="ol-model" list="ol-models" value="${esc(c.ollama_model)}" placeholder="e.g. llama3.2:latest, glm-5.3-flash:cloud, qwen2.5"/><datalist id="ol-models">${(h.models || []).map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist></label>
+          <label>Ollama API Key (optional — for direct cloud endpoints) ${c.has_api_key ? `<span class="badge badge-success" style="width:fit-content">Key Saved (encrypted)</span>` : ""}
+            <input type="password" id="ol-key" placeholder="${c.has_api_key ? "Leave blank to keep saved key, or paste a new key" : "Optional Bearer API key for https://ollama.com"}" autocomplete="off"/>
+          </label>
+          ${c.has_api_key ? `<label class="checkbox-row"><input type="checkbox" id="ol-clear-key"/> Clear saved Ollama API key</label>` : ""}
           <div class="form-grid">
             <label>Temperature<input type="number" step="0.05" min="0" max="2" id="ol-temp" value="${c.ollama_temperature}"/></label>
             <label>Context Window (num_ctx)<input type="number" id="ol-ctx" value="${c.ollama_num_ctx}"/></label>
@@ -940,7 +1008,7 @@ async function renderOllama(el) {
       </div>
       <div class="card">
         <div class="card-header"><h3>Installed / Available Models</h3></div>
-        ${!h.connected ? `<div class="alert alert-error">${esc(h.error)}</div><p class="muted">Ensure Ollama is running (<code>ollama serve</code>) locally or point to your cloud-hosted Ollama endpoint URL for 24/7 laptop-off operation.</p>` : `
+        ${!h.connected ? `<div class="alert alert-error">${esc(h.error)}</div><p class="muted">Ensure Ollama is running (<code>ollama serve</code>) locally or point to <code>https://ollama.com</code> (with API key) / your cloud-hosted Ollama endpoint URL for 24/7 operation.</p>` : `
           <div class="table-wrap"><table>
             <thead><tr><th>Model</th><th>Size</th><th>Params</th><th>Family</th><th>Use</th></tr></thead>
             <tbody>
@@ -957,12 +1025,16 @@ async function renderOllama(el) {
       const res = await api("/api/ollama/config", {
         method: "PUT",
         body: {
-          ollama_base_url: $("#ol-url").value, ollama_model: $("#ol-model").value,
-          ollama_temperature: Number($("#ol-temp").value), ollama_num_ctx: Number($("#ol-ctx").value),
+          ollama_base_url: $("#ol-url").value,
+          ollama_model: $("#ol-model").value,
+          ollama_api_key: $("#ol-key").value || null,
+          clear_api_key: $("#ol-clear-key") ? $("#ol-clear-key").checked : false,
+          ollama_temperature: Number($("#ol-temp").value),
+          ollama_num_ctx: Number($("#ol-ctx").value),
           ollama_timeout_seconds: Number($("#ol-to").value),
         },
       });
-      toast(res.health.connected ? "Ollama connected and saved!" : "Saved, but Ollama server is unreachable.", !res.health.connected);
+      toast(res.health.connected ? "Ollama settings saved!" : "Saved, but Ollama server is unreachable.", !res.health.connected);
       navigate("ollama");
     } catch (err) { toast(err.message, true); }
   });

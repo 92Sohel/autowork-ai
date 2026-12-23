@@ -56,7 +56,7 @@ Last updated: 2026-12-23
 - Platforms requiring authentication, CAPTCHAs, paid credits, or private partner APIs (LinkedIn, Indeed, Wellfound, Upwork, Fiverr, Outlier, DataAnnotation, etc.) are intentionally kept `manual_only` to honor Terms of Service and security restrictions.
 
 ## Tested Integrations
-- `backend/tests/test_autowork_e2e.py` — **8 / 8 PASSED** (12.24s) covering:
+- `backend/tests/test_autowork_e2e.py` — **10 / 10 PASSED** (5.93s) covering:
   - Health check, JWT login, invalid password rejection, protected endpoint 401 guard, dashboard `/` delivery.
   - Upload validation (`.exe` rejected, fake `.pdf` magic-bytes rejected, path traversal sanitized) and prompt-injection detection.
   - Deterministic remote-only & India eligibility (`India`, `Worldwide`, `APAC` accepted; `hybrid`, `onsite`, `US-only` hard-rejected).
@@ -64,7 +64,9 @@ Last updated: 2026-12-23
   - Multi-resume matching verified: AI job selects AI resume, KYC job selects KYC resume, all 3 resumes scored per job, prompt-injection warning flagged.
   - Real DOCX file upload, skill extraction, original file download, and clean delete.
   - Grounded cover letter, freelance proposal, Q&A manual-review flagging, application tracker, duplicate application prevention (HTTP 409), and mock portal HTML route.
-  - Offline Ollama honesty (`connected: false`), 50+ platforms registry counts, global EMERGENCY STOP halt/resume, and background task-queue crash recovery (`running` → `queued`).
+  - Offline Ollama honesty (`connected: false`), global EMERGENCY STOP halt/resume, and background task-queue crash recovery (`running` → `queued`).
+  - All **100 PDF remote-work platforms** verified across exact 6 categories (`remote: 23`, `general: 15`, `india: 14`, `freelance: 15`, `ai_task: 15`, `specialist: 18`), 19 PDF starter shortlist entries, HTTPS URLs on every platform, and clickable `apply_url` on every job and application.
+  - Ollama `:cloud` / `-cloud` / `https://ollama.com` detection, Bearer API key header support, encrypted DB storage (`ollama_api_key_encrypted`), and zero plaintext key leakage.
 - Live external API/RSS discovery and headless Chromium Playwright execution were not executed inside the offline sandbox; run them directly on a networked host or Docker container (see README).
 
 ## Known Limitations

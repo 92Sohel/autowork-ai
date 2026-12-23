@@ -47,7 +47,20 @@ def get_db() -> Generator[Session, None, None]:
         db.close()
 
 
+def _ensure_column_exists(table: str, column: str, col_ddl: str) -> None:
+    """Safely add new columns to existing local/prod databases without wiping data."""
+    from sqlalchemy import inspect, text
+    inspector = inspect(engine)
+    if table not in inspector.get_table_names():
+        return
+    existing = {c["name"] for c in inspector.get_columns(table)}
+    if column not in existing:
+        with engine.begin() as conn:
+            conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {col_ddl}"))
+
+
 def init_db() -> None:
-    """Create all database tables (safe idempotent startup)."""
+    """Create all database tables and apply lightweight additive migrations."""
     from app.models import models  # noqa: F401
     Base.metadata.create_all(bind=engine)
+    _ensure_column_exists("automation_settings", "ollama_api_key_encrypted", "TEXT DEFAULT ''")

@@ -323,6 +323,7 @@ class AutomationSettings(Base):
 
     ollama_base_url: Mapped[str] = mapped_column(String(512), default="http://localhost:11434")
     ollama_model: Mapped[str] = mapped_column(String(200), default="")
+    ollama_api_key_encrypted: Mapped[str] = mapped_column(Text, default="")
     ollama_temperature: Mapped[float] = mapped_column(Float, default=0.2)
     ollama_num_ctx: Mapped[int] = mapped_column(Integer, default=8192)
     ollama_timeout_seconds: Mapped[int] = mapped_column(Integer, default=120)

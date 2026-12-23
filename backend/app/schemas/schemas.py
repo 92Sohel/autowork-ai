@@ -147,6 +147,8 @@ class GenerateDocRequest(BaseModel):
 class OllamaConfigUpdate(BaseModel):
     ollama_base_url: str
     ollama_model: str = ""
+    ollama_api_key: Optional[str] = None
+    clear_api_key: bool = False
     ollama_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     ollama_num_ctx: int = Field(default=8192, ge=512, le=131072)
     ollama_timeout_seconds: int = Field(default=120, ge=10, le=600)

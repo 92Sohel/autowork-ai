@@ -14,6 +14,7 @@ from app.core.logging import log_activity
 from app.models.models import Application, AutomationSettings, Job, Resume, User
 from app.schemas.schemas import ApplicationCreate, ApplicationUpdate, GenerateDocRequest
 from app.services.browser_automation import run_application_automation
+from app.services.discovery.registry import PLATFORM_CATALOG
 from app.services.document_generator import (
     answer_application_questions,
     generate_cover_letter,
@@ -31,8 +32,14 @@ VALID_STATUSES = {
 }
 
 
+_CATALOG_URLS = {p["slug"]: p["base_url"] for p in PLATFORM_CATALOG}
+
+
 def _serialize_app(a: Application) -> dict[str, Any]:
     job = a.job
+    apply_url = ""
+    if job:
+        apply_url = job.source_url if job.source_url else _CATALOG_URLS.get(job.platform, "")
     return {
         "id": a.id,
         "job_id": a.job_id,
@@ -63,6 +70,8 @@ def _serialize_app(a: Application) -> dict[str, Any]:
             "company": job.company,
             "title": job.title,
             "source_url": job.source_url,
+            "apply_url": apply_url,
+            "platform_url": _CATALOG_URLS.get(job.platform, ""),
             "location_raw": job.location_raw,
             "salary_raw": job.salary_raw or job.budget_raw,
             "is_freelance": job.is_freelance,

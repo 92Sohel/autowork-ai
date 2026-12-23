@@ -11,9 +11,10 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
-from app.models.models import Job, JobMatch, Resume, User
+from app.models.models import Job, JobMatch, PlatformIntegration, Resume, User
 from app.schemas.schemas import ManualJobImport
 from app.services.discovery.base import DiscoveredJob
+from app.services.discovery.registry import PLATFORM_CATALOG
 from app.services.discovery.service import (
     _persist_discovered_job,
     run_discovery_cycle,
@@ -25,16 +26,29 @@ from app.services.skills_taxonomy import extract_skills_from_text
 router = APIRouter(tags=["Jobs & Discovery"])
 
 
+_CATALOG_URLS = {p["slug"]: p["base_url"] for p in PLATFORM_CATALOG}
+
+
+def _resolve_apply_url(job: Job) -> str:
+    """Return the direct job posting URL if present, otherwise the platform's directory URL."""
+    if job.source_url and (job.source_url.startswith("http://") or job.source_url.startswith("https://") or job.source_url.startswith("/")):
+        return job.source_url
+    return _CATALOG_URLS.get(job.platform, "")
+
+
 def _serialize_job(job: Job) -> dict[str, Any]:
     m = job.match
     best_resume_label = ""
     if m and m.best_resume_id and m.best_resume:
         best_resume_label = m.best_resume.label
+    apply_url = _resolve_apply_url(job)
     return {
         "id": job.id,
         "platform": job.platform,
         "external_id": job.external_id,
         "source_url": job.source_url,
+        "apply_url": apply_url,
+        "platform_url": _CATALOG_URLS.get(job.platform, ""),
         "company": job.company,
         "title": job.title,
         "description": job.description,

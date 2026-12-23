@@ -62,10 +62,11 @@ def bootstrap_database(db: Session) -> None:
             )
         )
 
-    # 4. Seed all 50+ requested platforms honestly
-    existing_slugs = {p.slug for p in db.query(PlatformIntegration.slug).all()}
+    # 4. Seed & sync all 100 PDF remote-work platforms honestly (preserving user enabled/notes/creds)
+    existing_by_slug = {p.slug: p for p in db.query(PlatformIntegration).all()}
     for item in PLATFORM_CATALOG:
-        if item["slug"] not in existing_slugs:
+        existing = existing_by_slug.get(item["slug"])
+        if not existing:
             db.add(
                 PlatformIntegration(
                     slug=item["slug"],
@@ -81,5 +82,12 @@ def bootstrap_database(db: Session) -> None:
                     notes=item["notes"],
                 )
             )
+        else:
+            # Keep directory metadata (category, name, PDF URL) fresh without overwriting user toggles/credentials
+            existing.name = item["name"]
+            existing.category = item["category"]
+            existing.base_url = item["base_url"]
+            existing.integration_status = item["integration_status"]
+            existing.discovery_method = item["discovery_method"]
 
     db.commit()

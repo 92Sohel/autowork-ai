@@ -37,6 +37,7 @@ class Settings(BaseSettings):
 
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = ""
+    OLLAMA_API_KEY: str = ""
     OLLAMA_TEMPERATURE: float = 0.2
     OLLAMA_NUM_CTX: int = 8192
     OLLAMA_TIMEOUT_SECONDS: int = 120

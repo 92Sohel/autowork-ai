@@ -41,6 +41,7 @@ from app.schemas.schemas import (
     PlatformUpdate,
     TokenResponse,
 )
+from app.services.discovery.registry import STARTER_SHORTLIST_SLUGS
 from app.services.matching_engine import rematch_all_jobs
 from app.services.ollama_service import OllamaService
 from app.services.scheduler import enqueue_task, get_scheduler_status, reschedule_discovery
@@ -204,6 +205,7 @@ def list_platforms(category: str = "", db: Session = Depends(get_db), _: User = 
                 "last_sync_count": p.last_sync_count,
                 "last_error": p.last_error,
                 "has_credentials": bool(p.encrypted_credentials),
+                "is_starter_shortlist": p.slug in STARTER_SHORTLIST_SLUGS,
                 "notes": p.notes,
             }
             for p in rows
@@ -244,6 +246,7 @@ async def ollama_status(db: Session = Depends(get_db), _: User = Depends(get_cur
         "config": {
             "ollama_base_url": cfg.ollama_base_url if cfg else svc.base_url,
             "ollama_model": cfg.ollama_model if cfg else svc.model,
+            "has_api_key": bool((cfg and cfg.ollama_api_key_encrypted) or svc.api_key),
             "ollama_temperature": cfg.ollama_temperature if cfg else svc.temperature,
             "ollama_num_ctx": cfg.ollama_num_ctx if cfg else svc.num_ctx,
             "ollama_timeout_seconds": cfg.ollama_timeout_seconds if cfg else svc.timeout_seconds,
@@ -259,13 +262,17 @@ async def update_ollama_config(body: OllamaConfigUpdate, db: Session = Depends(g
         raise HTTPException(status_code=500, detail="Settings not initialized.")
     cfg.ollama_base_url = body.ollama_base_url.rstrip("/")
     cfg.ollama_model = body.ollama_model.strip()
+    if body.clear_api_key:
+        cfg.ollama_api_key_encrypted = ""
+    elif body.ollama_api_key is not None and body.ollama_api_key.strip():
+        cfg.ollama_api_key_encrypted = encrypt_secret(body.ollama_api_key.strip())
     cfg.ollama_temperature = body.ollama_temperature
     cfg.ollama_num_ctx = body.ollama_num_ctx
     cfg.ollama_timeout_seconds = body.ollama_timeout_seconds
     db.commit()
     svc = OllamaService.from_db(db)
     health = await svc.check_health()
-    log_activity(db, "ollama", "config_updated", f"Ollama set to {cfg.ollama_base_url} model='{cfg.ollama_model}' (connected={health['connected']}).")
+    log_activity(db, "ollama", "config_updated", f"Ollama set to {cfg.ollama_base_url} model='{cfg.ollama_model}' (connected={health['connected']}, cloud={health.get('is_cloud_model', False)}).")
     return {"ok": True, "health": health}
 
 

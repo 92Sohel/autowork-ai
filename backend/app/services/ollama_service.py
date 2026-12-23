@@ -11,9 +11,17 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.logging import logger
+from app.core.security import decrypt_secret
 from app.models.models import AutomationSettings
 
 T = TypeVar("T", bound=BaseModel)
+
+
+def is_cloud_model_name(model_name: str, base_url: str = "") -> bool:
+    """Detect Ollama cloud models (:cloud, -cloud) or direct Ollama cloud endpoints."""
+    m = (model_name or "").strip().lower()
+    u = (base_url or "").strip().lower()
+    return m.endswith(":cloud") or m.endswith("-cloud") or "ollama.com" in u
 
 
 class OllamaUnavailableError(RuntimeError):
@@ -41,26 +49,46 @@ class OllamaService:
         temperature: float = 0.2,
         num_ctx: int = 8192,
         timeout_seconds: int = 120,
+        api_key: str = "",
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.temperature = temperature
         self.num_ctx = num_ctx
         self.timeout_seconds = timeout_seconds
+        self.api_key = (api_key or "").strip()
+
+    def _headers(self) -> dict[str, str]:
+        if self.api_key:
+            return {"Authorization": f"Bearer {self.api_key}"}
+        return {}
+
+    @property
+    def is_cloud(self) -> bool:
+        return is_cloud_model_name(self.model, self.base_url)
 
     @classmethod
     def from_db(cls, db: Session) -> "OllamaService":
+        from app.core.config import get_settings
+        s = get_settings()
         cfg = db.query(AutomationSettings).filter(AutomationSettings.id == 1).first()
         if not cfg:
-            from app.core.config import get_settings
-            s = get_settings()
-            return cls(s.OLLAMA_BASE_URL, s.OLLAMA_MODEL, s.OLLAMA_TEMPERATURE, s.OLLAMA_NUM_CTX, s.OLLAMA_TIMEOUT_SECONDS)
+            return cls(
+                s.OLLAMA_BASE_URL,
+                s.OLLAMA_MODEL,
+                s.OLLAMA_TEMPERATURE,
+                s.OLLAMA_NUM_CTX,
+                s.OLLAMA_TIMEOUT_SECONDS,
+                s.OLLAMA_API_KEY,
+            )
+        api_key = decrypt_secret(cfg.ollama_api_key_encrypted or "") or s.OLLAMA_API_KEY
         return cls(
             base_url=cfg.ollama_base_url,
             model=cfg.ollama_model,
             temperature=cfg.ollama_temperature,
             num_ctx=cfg.ollama_num_ctx,
             timeout_seconds=cfg.ollama_timeout_seconds,
+            api_key=api_key,
         )
 
     async def check_health(self) -> dict[str, Any]:
@@ -68,7 +96,7 @@ class OllamaService:
         checked_at = datetime.now(timezone.utc).isoformat()
         try:
             async with httpx.AsyncClient(timeout=8.0) as client:
-                resp = await client.get(f"{self.base_url}/api/tags")
+                resp = await client.get(f"{self.base_url}/api/tags", headers=self._headers())
                 resp.raise_for_status()
                 data = resp.json()
         except Exception as exc:
@@ -77,6 +105,8 @@ class OllamaService:
                 "base_url": self.base_url,
                 "configured_model": self.model,
                 "model_available": False,
+                "is_cloud_model": self.is_cloud,
+                "has_api_key": bool(self.api_key),
                 "models": [],
                 "checked_at": checked_at,
                 "error": f"Cannot reach Ollama at {self.base_url}: {exc}",
@@ -95,20 +125,36 @@ class OllamaService:
             for m in raw_models
         ]
         names = [m["name"] for m in models]
-        model_available = False
+        listed_match = False
         if self.model:
-            model_available = any(
+            listed_match = any(
                 n == self.model or n.startswith(f"{self.model}:") or self.model == n.split(":")[0]
                 for n in names
             )
+        cloud_mode = self.is_cloud
+        model_available = listed_match or (cloud_mode and bool(self.model))
+        error_msg = ""
+        notice_msg = ""
+        if self.model and not listed_match:
+            if cloud_mode:
+                notice_msg = (
+                    f"Cloud model '{self.model}' is not listed in local /api/tags (normal for unpulled :cloud tags). "
+                    "Click 'Run Live Generation Test' to test it directly."
+                )
+            else:
+                error_msg = f"Configured model '{self.model}' not found in /api/tags on server."
         return {
             "connected": True,
             "base_url": self.base_url,
             "configured_model": self.model,
             "model_available": model_available if self.model else bool(names),
+            "listed_in_tags": listed_match,
+            "is_cloud_model": cloud_mode,
+            "has_api_key": bool(self.api_key),
             "models": models,
             "checked_at": checked_at,
-            "error": "" if (not self.model or model_available) else f"Configured model '{self.model}' not found on server.",
+            "notice": notice_msg,
+            "error": error_msg,
         }
 
     async def get_model_info(self, model_name: Optional[str] = None) -> dict[str, Any]:
@@ -116,7 +162,7 @@ class OllamaService:
         if not target:
             raise OllamaUnavailableError("No Ollama model configured.")
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(f"{self.base_url}/api/show", json={"name": target})
+            resp = await client.post(f"{self.base_url}/api/show", json={"name": target}, headers=self._headers())
             resp.raise_for_status()
             return resp.json()
 
@@ -145,10 +191,18 @@ class OllamaService:
             payload["format"] = "json"
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                resp = await client.post(f"{self.base_url}/api/chat", json=payload)
-                resp.raise_for_status()
+                resp = await client.post(f"{self.base_url}/api/chat", json=payload, headers=self._headers())
+                if resp.status_code >= 400:
+                    detail = ""
+                    try:
+                        detail = resp.json().get("error") or resp.text[:400]
+                    except Exception:
+                        detail = resp.text[:400]
+                    raise OllamaUnavailableError(f"HTTP {resp.status_code} from {self.base_url}: {detail}")
                 data = resp.json()
                 return (data.get("message") or {}).get("content", "")
+        except OllamaUnavailableError:
+            raise
         except Exception as exc:
             logger.warning("Ollama chat failed (%s): %s", self.base_url, exc)
             raise OllamaUnavailableError(str(exc)) from exc
@@ -194,7 +248,9 @@ class OllamaService:
             return {"ok": False, "error": health["error"], "health": health}
         if not self.model:
             return {"ok": False, "error": "Select a model before running generation test.", "health": health}
-        if not health["model_available"]:
+        # Only short-circuit for non-cloud models missing from /api/tags; cloud tags (:cloud / -cloud / ollama.com)
+        # are routed directly to /api/chat so Ollama returns the real response or error!
+        if not health["model_available"] and not self.is_cloud:
             return {"ok": False, "error": f"Model '{self.model}' is not available on this Ollama server.", "health": health}
         try:
             start = datetime.now(timezone.utc)
@@ -210,6 +266,7 @@ class OllamaService:
                 "response": output[:500],
                 "model": self.model,
                 "base_url": self.base_url,
+                "is_cloud_model": self.is_cloud,
             }
         except Exception as exc:
             return {"ok": False, "error": str(exc), "health": health}

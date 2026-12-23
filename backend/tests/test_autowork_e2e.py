@@ -19,6 +19,8 @@ os.environ["SCREENSHOT_DIR"] = str(Path(_TMPDIR, "screenshots"))
 os.environ["SCHEDULER_ENABLED"] = "false"
 os.environ["OLLAMA_BASE_URL"] = "http://127.0.0.1:19999"  # guaranteed unreachable for offline test
 os.environ["OLLAMA_MODEL"] = ""
+os.environ["DEFAULT_ADMIN_EMAIL"] = "admin@autowork.local"
+os.environ["DEFAULT_ADMIN_PASSWORD"] = "TestPass123!"
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
@@ -47,7 +49,7 @@ def client():
 
 @pytest.fixture(scope="module")
 def auth_headers(client: TestClient):
-    resp = client.post("/api/auth/login", json={"email": "admin@autowork.local", "password": "ChangeMe123!"})
+    resp = client.post("/api/auth/login", json={"email": "admin@autowork.local", "password": "TestPass123!"})
     assert resp.status_code == 200, resp.text
     token = resp.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
@@ -249,3 +251,74 @@ def test_task_queue_crash_recovery():
         assert "restart" in t.last_error.lower()
     finally:
         db.close()
+
+
+def test_all_100_pdf_platforms_and_apply_links(client: TestClient, auth_headers: dict):
+    resp = client.get("/api/platforms", headers=auth_headers)
+    assert resp.status_code == 200
+    items = resp.json()["items"]
+    pdf_items = [p for p in items if p["slug"] != "mock_portal"]
+    assert len(pdf_items) == 100, f"Expected 100 PDF platforms, got {len(pdf_items)}"
+
+    by_cat = {}
+    for p in pdf_items:
+        by_cat[p["category"]] = by_cat.get(p["category"], 0) + 1
+        assert p["base_url"].startswith("https://"), f"Missing HTTPS URL for {p['name']}"
+
+    assert by_cat == {
+        "remote": 23,
+        "general": 15,
+        "india": 14,
+        "freelance": 15,
+        "ai_task": 15,
+        "specialist": 18,
+    }
+    assert sum(1 for p in pdf_items if p["is_starter_shortlist"]) == 19
+
+    # Every job and application includes clickable apply_url
+    jobs = client.get("/api/jobs?page_size=20", headers=auth_headers).json()["items"]
+    assert len(jobs) > 0
+    assert all(j.get("apply_url") for j in jobs)
+    apps = client.get("/api/applications?page_size=20", headers=auth_headers).json()["items"]
+    assert all(a["job"].get("apply_url") for a in apps)
+
+
+def test_ollama_cloud_model_detection_and_encrypted_api_key(client: TestClient, auth_headers: dict):
+    from app.services.ollama_service import OllamaService, is_cloud_model_name
+
+    assert is_cloud_model_name("glm-5.3-flash:cloud") is True
+    assert is_cloud_model_name("gpt-oss:120b-cloud") is True
+    assert is_cloud_model_name("gemma4:31b", "https://ollama.com") is True
+    assert is_cloud_model_name("llama3.2:latest", "http://localhost:11434") is False
+
+    svc = OllamaService(base_url="https://ollama.com", model="glm-5.3-flash:cloud", api_key="secret-test-key")
+    assert svc._headers() == {"Authorization": "Bearer secret-test-key"}
+    assert svc.is_cloud is True
+
+    # Save API key via API and verify it is NEVER returned in plaintext
+    put = client.put(
+        "/api/ollama/config",
+        json={
+            "ollama_base_url": "http://127.0.0.1:19999",
+            "ollama_model": "glm-5.3-flash:cloud",
+            "ollama_api_key": "sk-ollama-test-secret",
+        },
+        headers=auth_headers,
+    )
+    assert put.status_code == 200
+    status = client.get("/api/ollama/status", headers=auth_headers).json()
+    assert status["config"]["has_api_key"] is True
+    assert "sk-ollama-test-secret" not in str(status)
+
+    # Clear key cleanly
+    clr = client.put(
+        "/api/ollama/config",
+        json={
+            "ollama_base_url": "http://127.0.0.1:19999",
+            "ollama_model": "",
+            "clear_api_key": True,
+        },
+        headers=auth_headers,
+    )
+    assert clr.status_code == 200
+    assert client.get("/api/ollama/status", headers=auth_headers).json()["config"]["has_api_key"] is False
