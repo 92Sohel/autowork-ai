@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AutoWork AI — Autonomous Remote Work & Freelancing Agent</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Auth Overlay -->
+  <div id="auth-screen" class="auth-overlay">
+    <div class="auth-card">
+      <div class="brand-lockup">
+        <div class="brand-mark">AW</div>
+        <div>
+          <h1>AutoWork AI</h1>
+          <p>Autonomous Remote Work &amp; Freelancing Agent</p>
+        </div>
+      </div>
+      <div id="auth-error" class="alert alert-error hidden"></div>
+      <form id="login-form">
+        <label>Email Address
+          <input type="email" id="login-email" value="admin@autowork.local" required />
+        </label>
+        <label>Password
+          <input type="password" id="login-password" value="ChangeMe123!" required />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">Sign In to Dashboard</button>
+      </form>
+      <p class="auth-hint">Local default credentials from <code>.env</code> (<code>admin@autowork.local</code>). Change immediately before cloud deployment.</p>
+    </div>
+  </div>
+
+  <!-- App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-mark">AW</div>
+        <div>
+          <div class="brand-name">AutoWork AI</div>
+          <div class="brand-sub">Remote-Only · India</div>
+        </div>
+      </div>
+
+      <nav id="nav-menu" class="nav-menu">
+        <button data-page="overview" class="nav-item active">Overview</button>
+        <button data-page="resumes" class="nav-item">Resume Management</button>
+        <button data-page="profile" class="nav-item">Candidate Profile</button>
+        <button data-page="jobs" class="nav-item">Job Discovery</button>
+        <button data-page="freelance" class="nav-item">Freelance Projects</button>
+        <button data-page="matching" class="nav-item">AI Job Matching</button>
+        <button data-page="tracker" class="nav-item">Application Tracker</button>
+        <button data-page="generator" class="nav-item">Cover Letter &amp; Proposals</button>
+        <button data-page="platforms" class="nav-item">Website Integrations</button>
+        <button data-page="ollama" class="nav-item">Ollama Configuration</button>
+        <button data-page="automation" class="nav-item">Automation Settings</button>
+        <button data-page="logs" class="nav-item">Activity Logs</button>
+        <button data-page="notifications" class="nav-item">Notifications <span id="nav-notif-badge" class="pill-count hidden">0</span></button>
+        <button data-page="cloud" class="nav-item">Cloud Server Status</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="theme-toggle" class="btn btn-ghost btn-block">Toggle Light / Dark</button>
+        <button id="logout-btn" class="btn btn-ghost btn-block">Sign Out</button>
+      </div>
+    </aside>
+
+    <div class="main-area">
+      <header class="topbar">
+        <div>
+          <h2 id="page-title">Overview</h2>
+          <p id="page-subtitle" class="muted">Real-time control center for remote employment &amp; freelancing automation</p>
+        </div>
+        <div class="topbar-actions">
+          <span id="ollama-chip" class="status-chip chip-warn">Ollama: Checking…</span>
+          <span id="mode-chip" class="status-chip chip-info">Mode: Preparation</span>
+          <button id="emergency-stop-btn" class="btn btn-danger">EMERGENCY STOP</button>
+        </div>
+      </header>
+
+      <div id="toast-bar" class="toast hidden"></div>
+
+      <main id="page-content" class="content-area">
+        <div class="loading-box">Loading workspace…</div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Generic Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="modal-title">Details</h3>
+        <button id="modal-close" class="btn btn-ghost">Close</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

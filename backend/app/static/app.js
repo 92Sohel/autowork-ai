@@ -1,0 +1,1090 @@
+/* AutoWork AI — Complete Live SaaS Dashboard (zero-build JS talking to FastAPI) */
+const state = {
+  token: localStorage.getItem("aw_token") || "",
+  page: "overview",
+  resumeTab: "list",
+  emergencyStop: false,
+  mode: "preparation",
+  jobFilters: { q: "", category: "", india_only: false, hide_rejected: false, page: 1 },
+  selectedCompare: [],
+  cache: {},
+};
+
+const PAGE_META = {
+  overview: ["Overview", "Real-time control center for remote employment & freelancing automation"],
+  resumes: ["Resume Management & Intelligence", "Multi-resume profiles, conflict detector, compatibility matrix & skills index"],
+  profile: ["Candidate Master Profile", "Editable verified profile separate from individual uploaded resumes"],
+  jobs: ["Job Discovery", "Remote-only opportunities checked for India/worldwide eligibility"],
+  freelance: ["Freelance Projects", "Remote freelance contracts, AI tasks & proposal planning"],
+  matching: ["AI Job Matching", "Compare every uploaded resume against every discovered opportunity"],
+  tracker: ["Application Tracker", "Verified status tracking, duplicate prevention & Playwright review"],
+  generator: ["Cover Letter & Proposal Generator", "Grounded, resume-isolated documents powered by Ollama"],
+  platforms: ["Website Integrations", "Honest status for all 50+ job, remote, freelance & AI task platforms"],
+  ollama: ["Ollama Configuration", "Primary LLM brain — local dev or always-on cloud endpoint"],
+  automation: ["Automation Settings", "Autonomy modes, scoring weights, thresholds, schedule & guardrails"],
+  logs: ["Activity Logs", "Auditable operational, security & automation events"],
+  notifications: ["Notifications", "Alerts for high matches, approvals, failures & Ollama connectivity"],
+  cloud: ["Cloud Server Status", "Database health, background queue, crash recovery & scheduler status"],
+};
+
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function toast(msg, isErr = false) {
+  const el = $("#toast-bar");
+  el.textContent = msg;
+  el.style.borderColor = isErr ? "var(--danger)" : "var(--success)";
+  el.classList.remove("hidden");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => el.classList.add("hidden"), 3800);
+}
+
+function openModal(title, html) {
+  $("#modal-title").textContent = title;
+  $("#modal-body").innerHTML = html;
+  $("#modal-backdrop").classList.remove("hidden");
+}
+$("#modal-close").addEventListener("click", () => $("#modal-backdrop").classList.add("hidden"));
+$("#modal-backdrop").addEventListener("click", (e) => { if (e.target.id === "modal-backdrop") $("#modal-backdrop").classList.add("hidden"); });
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
+  if (opts.body && !(opts.body instanceof FormData) && typeof opts.body === "object") {
+    headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(opts.body);
+  }
+  const resp = await fetch(path, Object.assign({}, opts, { headers }));
+  if (resp.status === 401 && !path.includes("/auth/login")) {
+    logout();
+    throw new Error("Session expired. Please sign in again.");
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.detail || `Request failed (${resp.status})`);
+  return data;
+}
+
+function barClass(score) {
+  return score >= 85 ? "bar-ok" : score >= 70 ? "" : score >= 55 ? "bar-warn" : "bar-bad";
+}
+
+function catBadge(cat) {
+  const map = {
+    excellent: ["badge-success", "Excellent"],
+    strong: ["badge-info", "Strong"],
+    manual_review: ["badge-warning", "Manual Review"],
+    reject: ["badge-danger", "Reject"],
+  };
+  const [cls, lbl] = map[cat] || ["badge-muted", cat || "Unknown"];
+  return `<span class="badge ${cls}">${esc(lbl)}</span>`;
+}
+
+function statusBadge(st) {
+  const map = {
+    working_api: "badge-success",
+    working_rss: "badge-info",
+    partial_browser: "badge-warning",
+    manual_only: "badge-muted",
+    submitted: "badge-success",
+    offer: "badge-success",
+    interview: "badge-info",
+    prepared: "badge-info",
+    awaiting_approval: "badge-warning",
+    application_failed: "badge-danger",
+    rejected: "badge-danger",
+    rejected_by_employer: "badge-danger",
+  };
+  return `<span class="badge ${map[st] || "badge-muted"}">${esc(String(st || "").replace(/_/g, " "))}</span>`;
+}
+
+function updateTopbarChips(overview) {
+  if (!overview) return;
+  const oChip = $("#ollama-chip");
+  if (overview.ollama.connected && overview.ollama.model_available) {
+    oChip.className = "status-chip chip-ok";
+    oChip.textContent = `Ollama: ${overview.ollama.configured_model || "Connected"}`;
+  } else if (overview.ollama.connected) {
+    oChip.className = "status-chip chip-warn";
+    oChip.textContent = `Ollama: Select Model`;
+  } else {
+    oChip.className = "status-chip chip-danger";
+    oChip.textContent = `Ollama: Disconnected`;
+  }
+  state.mode = overview.automation.global_mode;
+  state.emergencyStop = overview.automation.emergency_stop;
+  const mChip = $("#mode-chip");
+  mChip.textContent = state.emergencyStop ? "STOPPED" : `Mode: ${state.mode.toUpperCase()}`;
+  mChip.className = `status-chip ${state.emergencyStop ? "chip-danger" : state.mode === "autonomous" ? "chip-ok" : "chip-info"}`;
+  const stopBtn = $("#emergency-stop-btn");
+  stopBtn.textContent = state.emergencyStop ? "RESUME AGENT" : "EMERGENCY STOP";
+  stopBtn.className = state.emergencyStop ? "btn btn-success" : "btn btn-danger";
+
+  const unread = overview.metrics.unread_notifications || 0;
+  const nb = $("#nav-notif-badge");
+  nb.textContent = unread;
+  nb.classList.toggle("hidden", unread === 0);
+}
+
+// --- Auth ---
+function showApp() {
+  $("#auth-screen").classList.add("hidden");
+  $("#app-shell").classList.remove("hidden");
+  navigate(state.page);
+}
+function logout() {
+  state.token = "";
+  localStorage.removeItem("aw_token");
+  $("#app-shell").classList.add("hidden");
+  $("#auth-screen").classList.remove("hidden");
+}
+$("#login-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("#auth-error").classList.add("hidden");
+  try {
+    const res = await api("/api/auth/login", {
+      method: "POST",
+      body: { email: $("#login-email").value, password: $("#login-password").value },
+    });
+    state.token = res.access_token;
+    localStorage.setItem("aw_token", res.access_token);
+    showApp();
+  } catch (err) {
+    $("#auth-error").textContent = err.message;
+    $("#auth-error").classList.remove("hidden");
+  }
+});
+$("#logout-btn").addEventListener("click", logout);
+$("#theme-toggle").addEventListener("click", () => {
+  const cur = document.documentElement.getAttribute("data-theme") || "dark";
+  document.documentElement.setAttribute("data-theme", cur === "dark" ? "light" : "dark");
+});
+$("#emergency-stop-btn").addEventListener("click", async () => {
+  try {
+    const target = !state.emergencyStop;
+    await api("/api/automation/emergency-stop", { method: "POST", body: { stop: target } });
+    toast(target ? "EMERGENCY STOP activated — all automated actions halted." : "Emergency stop cleared.");
+    navigate(state.page);
+  } catch (err) { toast(err.message, true); }
+});
+
+document.querySelectorAll("#nav-menu .nav-item").forEach((btn) => {
+  btn.addEventListener("click", () => navigate(btn.dataset.page));
+});
+
+async function navigate(page) {
+  state.page = page;
+  document.querySelectorAll("#nav-menu .nav-item").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
+  const [title, sub] = PAGE_META[page] || ["AutoWork AI", ""];
+  $("#page-title").textContent = title;
+  $("#page-subtitle").textContent = sub;
+  const content = $("#page-content");
+  content.innerHTML = `<div class="loading-box">Loading ${esc(title)}…</div>`;
+  try {
+    const ov = await api("/api/overview").catch(() => null);
+    updateTopbarChips(ov);
+    state.cache.overview = ov;
+    switch (page) {
+      case "overview": await renderOverview(content, ov); break;
+      case "resumes": await renderResumes(content); break;
+      case "profile": await renderMasterProfile(content); break;
+      case "jobs": await renderJobs(content, false); break;
+      case "freelance": await renderJobs(content, true); break;
+      case "matching": await renderMatching(content); break;
+      case "tracker": await renderTracker(content); break;
+      case "generator": await renderGenerator(content); break;
+      case "platforms": await renderPlatforms(content); break;
+      case "ollama": await renderOllama(content); break;
+      case "automation": await renderAutomation(content); break;
+      case "logs": await renderLogs(content); break;
+      case "notifications": await renderNotifications(content); break;
+      case "cloud": await renderCloud(content); break;
+    }
+  } catch (err) {
+    content.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+  }
+}
+
+// ==================== 1. OVERVIEW ====================
+async function renderOverview(el, ov) {
+  const m = ov.metrics;
+  const p = ov.platforms;
+  const ollamaWarning = !ov.ollama.connected
+    ? `<div class="alert alert-warn">Ollama is currently disconnected (<code>${esc(ov.ollama.base_url)}</code>). Deterministic resume extraction, eligibility checks, matching, and scheduling continue safely; AI generation queues/falls back until Ollama reconnects. <button class="btn btn-sm btn-primary" onclick="navigate('ollama')">Configure Ollama</button></div>`
+    : "";
+  const sampleBanner = m.sample_opportunities > 0
+    ? `<div class="alert alert-warn">Workspace includes <b>${m.sample_opportunities} clearly labeled FICTIONAL SAMPLE</b> mock listing(s) for safe end-to-end testing. Real live jobs discovered via API/RSS never carry the sample tag.</div>`
+    : "";
+
+  el.innerHTML = `
+    ${ollamaWarning}
+    ${sampleBanner}
+    <div class="grid grid-4">
+      <div class="card stat-card"><div class="stat-label">Uploaded Resumes</div><div class="stat-value">${m.total_resumes}</div><div class="stat-sub">${m.unresolved_conflicts} unresolved conflict(s)</div></div>
+      <div class="card stat-card"><div class="stat-label">Total Opportunities</div><div class="stat-value">${m.total_opportunities}</div><div class="stat-sub">${m.remote_opportunities} confirmed remote</div></div>
+      <div class="card stat-card"><div class="stat-label">Eligible High-Matches</div><div class="stat-value" style="color:var(--success)">${m.eligible_opportunities}</div><div class="stat-sub">India/Worldwide eligible</div></div>
+      <div class="card stat-card"><div class="stat-label">Applications Prepared</div><div class="stat-value" style="color:var(--info)">${m.applications_prepared}</div><div class="stat-sub">${m.applications_submitted} verified submitted</div></div>
+      <div class="card stat-card"><div class="stat-label">Interviews</div><div class="stat-value">${m.interviews}</div><div class="stat-sub">${m.offers} offer(s)</div></div>
+      <div class="card stat-card"><div class="stat-label">Failed Tasks</div><div class="stat-value" style="color:${m.failed_automation_tasks ? "var(--danger)" : "inherit"}">${m.failed_automation_tasks}</div><div class="stat-sub">${m.queued_tasks} queued in background</div></div>
+      <div class="card stat-card"><div class="stat-label">Integrations</div><div class="stat-value">${p.working_api + p.working_rss} / ${p.total}</div><div class="stat-sub">${p.working_api} API · ${p.working_rss} RSS · ${p.manual_only} manual</div></div>
+      <div class="card stat-card"><div class="stat-label">Last Discovery Run</div><div class="stat-value" style="font-size:15px">${ov.automation.last_successful_run_at ? new Date(ov.automation.last_successful_run_at).toLocaleString() : "Not run yet"}</div><div class="stat-sub">Every ${ov.automation.schedule_interval_hours}h scheduler</div></div>
+    </div>
+
+    <div class="card mt-16">
+      <div class="card-header"><h3>Quick Actions</h3></div>
+      <div class="row">
+        <button id="qa-seed" class="btn btn-warning">Load Fictional Demo (3 Resumes + 7 Mock Jobs)</button>
+        <button id="qa-discover" class="btn btn-primary">Run Live Remote Discovery Now</button>
+        <button class="btn" onclick="navigate('resumes')">Upload Resumes</button>
+        <button class="btn" onclick="navigate('matching')">Open Multi-Resume Matcher</button>
+        <button class="btn" onclick="navigate('ollama')">Test Ollama Connection</button>
+      </div>
+    </div>
+
+    <div class="grid grid-2 mt-16">
+      <div class="card">
+        <div class="card-header"><h3>System Readiness</h3></div>
+        <p><b>Ollama AI Brain:</b> ${ov.ollama.connected ? `<span class="badge badge-success">Connected</span>` : `<span class="badge badge-danger">Disconnected</span>`} <code>${esc(ov.ollama.base_url)}</code></p>
+        <p><b>Configured Model:</b> <code>${esc(ov.ollama.configured_model || "Not selected")}</code></p>
+        <p><b>Background Scheduler:</b> ${ov.scheduler.running ? `<span class="badge badge-success">Running</span>` : `<span class="badge badge-warning">Stopped</span>`}</p>
+        <p><b>Automation Mode:</b> <code>${esc(ov.automation.global_mode.toUpperCase())}</code></p>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3>Mandatory Guardrails Active</h3></div>
+        <ul class="muted" style="padding-left:18px; line-height:1.8">
+          <li>Remote-only hard filter rejects hybrid, on-site &amp; relocation roles.</li>
+          <li>India / Worldwide / APAC eligibility enforced deterministically.</li>
+          <li>Resumes stay isolated — never mixes facts or fabricates credentials.</li>
+          <li>Never buys paid credits, bypasses CAPTCHAs, or auto-signs legal forms.</li>
+          <li>Submissions are only marked <code>submitted</code> after verification.</li>
+        </ul>
+      </div>
+    </div>
+  `;
+
+  $("#qa-seed").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/demo/seed", { method: "POST" });
+      toast(`Loaded ${res.resumes_added} fictional resume(s), ${res.jobs_added} mock job(s), ${res.conflicts_detected} conflict(s) flagged.`);
+      navigate("overview");
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#qa-discover").addEventListener("click", async () => {
+    toast("Running live discovery across enabled API/RSS platforms…");
+    try {
+      const res = await api("/api/jobs/discover", { method: "POST", body: { limit: 15 } });
+      toast(`Discovery done: ${res.new_jobs} new, ${res.duplicates} duplicates, ${res.errors.length} error(s).`);
+      navigate("jobs");
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+// ==================== 2. RESUME MANAGEMENT & INTELLIGENCE ====================
+async function renderResumes(el) {
+  const [listData, intel] = await Promise.all([api("/api/resumes"), api("/api/resumes/intelligence")]);
+  const resumes = listData.items;
+
+  const tabs = [
+    ["list", `Resumes (${resumes.length})`],
+    ["matrix", "Career Compatibility Matrix"],
+    ["conflicts", `Conflicts (${intel.unresolved_conflict_count})`],
+    ["skills", `Skills Database (${intel.skills_database.length})`],
+    ["compare", "Side-by-Side Comparison"],
+  ];
+
+  let bodyHtml = "";
+  if (state.resumeTab === "list") {
+    bodyHtml = `
+      <div class="card mb-12">
+        <div class="card-header"><h3>Upload Multiple Resumes (PDF, DOCX, DOC, TXT)</h3></div>
+        <form id="resume-upload-form" class="row">
+          <input type="file" id="resume-files" accept=".pdf,.docx,.doc,.txt" multiple required style="max-width:340px" />
+          <input type="text" id="resume-label" placeholder="Optional label (e.g. AI Engineer)" style="max-width:240px" />
+          <label class="checkbox-row" style="margin:0"><input type="checkbox" id="resume-use-ollama" checked /> Enrich via Ollama if connected</label>
+          <button type="submit" class="btn btn-primary">Upload &amp; Extract</button>
+        </form>
+      </div>
+      <div class="grid grid-2">
+        ${resumes.length === 0 ? `<div class="card"><p class="muted">No resumes uploaded yet. Upload PDF/DOCX/DOC/TXT files above or load fictional sample resumes from Overview.</p></div>` : ""}
+        ${resumes.map((r) => `
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>${esc(r.label)} ${r.is_default ? `<span class="badge badge-success">Default</span>` : ""} ${r.is_sample ? `<span class="badge badge-warning">Sample</span>` : ""}</h3>
+                <p class="muted">${esc(r.original_filename)} · ${esc(r.career_track)} · v${r.version} · ${esc(r.extraction_method)}</p>
+              </div>
+              <span class="badge ${r.extraction_status === "extracted" ? "badge-success" : "badge-warning"}">${esc(r.extraction_status)}</span>
+            </div>
+            <p class="muted">${esc(r.profile.summary)}</p>
+            <div class="row mt-12" style="font-size:12px">
+              <span><b>${r.profile.skills.length}</b> skills</span>
+              <span><b>${r.profile.experience.length}</b> roles (${r.profile.total_experience_years} yrs)</span>
+              <span><b>${r.profile.education.length}</b> edu</span>
+              <span><b>${r.profile.certifications.length}</b> certs</span>
+            </div>
+            <div class="tag-list mt-12">${r.profile.skills.slice(0, 12).map((s) => `<span class="tag">${esc(s)}</span>`).join("")}</div>
+            ${r.extraction_warnings?.length ? `<div class="alert alert-warn mt-12" style="margin-bottom:0">${r.extraction_warnings.map(esc).join("<br>")}</div>` : ""}
+            <div class="row mt-12">
+              <button class="btn btn-sm btn-primary" onclick="viewResumeModal(${r.id})">View / Edit Profile</button>
+              <a class="btn btn-sm" href="/api/resumes/${r.id}/download" target="_blank">Original File</a>
+              ${!r.is_default ? `<button class="btn btn-sm" onclick="setDefaultResume(${r.id})">Set Default</button>` : ""}
+              <button class="btn btn-sm" onclick="reanalyzeResume(${r.id})">Re-Analyze</button>
+              <button class="btn btn-sm btn-danger" onclick="deleteResume(${r.id})">Delete</button>
+            </div>
+          </div>
+        `).join("")}
+      </div>
+    `;
+  } else if (state.resumeTab === "matrix") {
+    bodyHtml = `
+      <div class="card">
+        <div class="card-header"><h3>Career Compatibility Matrix (Pairwise Skill Overlap)</h3></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Resume</th><th>Career Track</th>${intel.career_matrix.map((m) => `<th>${esc(m.label)}</th>`).join("")}</tr></thead>
+          <tbody>
+            ${intel.career_matrix.map((row) => `
+              <tr>
+                <td><b>${esc(row.label)}</b></td>
+                <td><span class="badge badge-info">${esc(row.career_track)}</span></td>
+                ${row.comparisons.map((c) => `<td><b>${c.overlap_pct}%</b><div class="bar"><span style="width:${c.overlap_pct}%"></span></div></td>`).join("")}
+              </tr>
+            `).join("")}
+          </tbody>
+        </table></div>
+      </div>
+      <div class="grid grid-2 mt-16">
+        <div class="card">
+          <div class="card-header"><h3>Suitable Remote Job Categories</h3></div>
+          <div class="table-wrap"><table><tbody>
+            ${intel.recommended_remote_categories.map((c) => `<tr><td><b>${esc(c.category)}</b></td><td class="muted">${esc(c.supported_by.join(", "))}</td></tr>`).join("")}
+          </tbody></table></div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3>Freelance Services You Can Offer</h3></div>
+          <div class="table-wrap"><table><tbody>
+            ${intel.recommended_freelance_services.map((s) => `<tr><td><b>${esc(s.service)}</b></td><td class="muted">${esc(s.supported_by.join(", "))}</td></tr>`).join("")}
+          </tbody></table></div>
+        </div>
+      </div>
+      <div class="card mt-16">
+        <div class="card-header"><h3>Grounded Skill &amp; Project Recommendations</h3></div>
+        <div class="grid grid-3">
+          ${intel.profiles.map((p) => `<div><h4>${esc(p.label)}</h4><ul class="muted" style="padding-left:18px">${p.skill_recommendations.map((r) => `<li>${esc(r)}</li>`).join("")}</ul></div>`).join("")}
+        </div>
+      </div>
+    `;
+  } else if (state.resumeTab === "conflicts") {
+    bodyHtml = `
+      <div class="card">
+        <div class="card-header"><h3>Cross-Resume Conflicts &amp; Discrepancies</h3><p class="muted">Flagged automatically so AutoWork AI never mixes conflicting facts in applications.</p></div>
+        ${intel.conflicts.length === 0 ? `<div class="alert alert-ok">No conflicts detected across uploaded resumes.</div>` : `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Severity</th><th>Field</th><th>Resume A</th><th>Resume B</th><th>Details</th><th>Action</th></tr></thead>
+            <tbody>
+              ${intel.conflicts.map((c) => `
+                <tr>
+                  <td><span class="badge ${c.severity === "critical" ? "badge-danger" : "badge-warning"}">${esc(c.severity)}</span></td>
+                  <td><code>${esc(c.field_name)}</code></td>
+                  <td><b>${esc(c.resume_a_label)}</b><br><span class="muted">${esc(c.value_a)}</span></td>
+                  <td><b>${esc(c.resume_b_label)}</b><br><span class="muted">${esc(c.value_b)}</span></td>
+                  <td class="muted">${esc(c.description)}</td>
+                  <td>${c.resolved ? `<span class="badge badge-success">Resolved</span>` : `<button class="btn btn-sm btn-primary" onclick="resolveConflict(${c.id})">Mark Verified</button>`}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table></div>
+        `}
+      </div>
+    `;
+  } else if (state.resumeTab === "skills") {
+    bodyHtml = `
+      <div class="card">
+        <div class="card-header">
+          <h3>Searchable Skills &amp; Experience Database</h3>
+          <div class="row"><input id="skill-search-q" placeholder="Search skill, company, role, tool…" style="width:260px"/><button id="skill-search-btn" class="btn btn-primary">Search</button></div>
+        </div>
+        <div id="skill-search-results"></div>
+        <div class="table-wrap mt-12"><table>
+          <thead><tr><th>Skill</th><th>Resumes Containing Skill</th><th>Career Tracks</th></tr></thead>
+          <tbody>
+            ${intel.skills_database.map((s) => `
+              <tr>
+                <td><b>${esc(s.skill)}</b> ${s.resumes.length > 1 ? `<span class="badge badge-info">Overlap ×${s.resumes.length}</span>` : ""}</td>
+                <td>${s.resumes.map((r) => esc(r.label)).join(", ")}</td>
+                <td class="muted">${esc(s.tracks.join(", "))}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table></div>
+      </div>
+    `;
+  } else if (state.resumeTab === "compare") {
+    bodyHtml = `
+      <div class="card">
+        <div class="card-header"><h3>Compare Two or More Resumes</h3></div>
+        <div class="row mb-12">
+          ${resumes.map((r) => `<label class="checkbox-row" style="margin:0"><input type="checkbox" class="cmp-chk" value="${r.id}" ${state.selectedCompare.includes(r.id) ? "checked" : ""}/> ${esc(r.label)}</label>`).join("")}
+          <button id="run-compare-btn" class="btn btn-primary">Compare Selected</button>
+        </div>
+        <div id="compare-output"></div>
+      </div>
+    `;
+  }
+
+  el.innerHTML = `
+    <div class="section-tabs">
+      ${tabs.map(([k, lbl]) => `<button class="tab-btn ${state.resumeTab === k ? "active" : ""}" onclick="state.resumeTab='${k}';renderResumes($('#page-content'))">${esc(lbl)}</button>`).join("")}
+    </div>
+    ${bodyHtml}
+  `;
+
+  if ($("#resume-upload-form")) {
+    $("#resume-upload-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const files = $("#resume-files").files;
+      if (!files.length) return;
+      const fd = new FormData();
+      for (const f of files) fd.append("files", f);
+      fd.append("label", $("#resume-label").value);
+      fd.append("use_ollama", $("#resume-use-ollama").checked ? "true" : "false");
+      try {
+        toast("Uploading & extracting resumes…");
+        const res = await api("/api/resumes/upload", { method: "POST", body: fd });
+        toast(`Uploaded ${res.uploaded.length} resume(s). ${res.conflicts_detected} conflict(s) detected.`);
+        renderResumes(el);
+      } catch (err) { toast(err.message, true); }
+    });
+  }
+  if ($("#skill-search-btn")) {
+    $("#skill-search-btn").addEventListener("click", async () => {
+      const q = $("#skill-search-q").value;
+      const res = await api(`/api/resumes/skills/search?q=${encodeURIComponent(q)}`);
+      $("#skill-search-results").innerHTML = `<div class="alert alert-ok">${res.count} resume(s) matched "${esc(q)}". ${res.results.map((r) => `<div><b>${esc(r.label)}</b>: ${r.matched_skills.join(", ") || "(experience/project hit)"}</div>`).join("")}</div>`;
+    });
+  }
+  if ($("#run-compare-btn")) {
+    $("#run-compare-btn").addEventListener("click", async () => {
+      const ids = Array.from(document.querySelectorAll(".cmp-chk:checked")).map((c) => Number(c.value));
+      state.selectedCompare = ids;
+      if (ids.length < 2) return toast("Select at least 2 resumes to compare.", true);
+      try {
+        const res = await api(`/api/resumes/compare?ids=${ids.join(",")}`);
+        $("#compare-output").innerHTML = `
+          <p><b>Shared skills (${res.shared_skills.length}):</b> <span class="tag-list">${res.shared_skills.map((s) => `<span class="tag tag-hit">${esc(s)}</span>`).join("") || "None"}</span></p>
+          <div class="grid grid-2 mt-12">
+            ${res.resumes.map((r) => `
+              <div class="card" style="background:var(--bg)">
+                <h4>${esc(r.label)}</h4>
+                <p class="muted">${esc(r.career_track)} · ${r.profile.total_experience_years} yrs · ${esc(r.profile.email)}</p>
+                <p><b>Unique skills:</b></p>
+                <div class="tag-list">${(res.unique_skills_by_resume[String(r.id)] || []).map((s) => `<span class="tag">${esc(s)}</span>`).join("") || "None"}</div>
+              </div>
+            `).join("")}
+          </div>
+        `;
+      } catch (err) { toast(err.message, true); }
+    });
+  }
+}
+
+window.viewResumeModal = async (id) => {
+  const r = await api(`/api/resumes/${id}`);
+  const p = r.profile;
+  openModal(`Edit Profile: ${r.label}`, `
+    <form id="edit-profile-form">
+      <div class="form-grid">
+        <label>Label<input id="ep-label" value="${esc(r.label)}"/></label>
+        <label>Career Track<input id="ep-track" value="${esc(p.career_track)}"/></label>
+        <label>Full Name<input id="ep-name" value="${esc(p.full_name)}"/></label>
+        <label>Email<input id="ep-email" value="${esc(p.email)}"/></label>
+        <label>Phone<input id="ep-phone" value="${esc(p.phone)}"/></label>
+        <label>Location<input id="ep-loc" value="${esc(p.location)}"/></label>
+        <label>Years Experience<input type="number" step="0.5" id="ep-yrs" value="${p.total_experience_years}"/></label>
+        <label>Seniority<select id="ep-sen">${["intern","entry","mid","senior","lead"].map((s) => `<option ${p.seniority_level===s?"selected":""}>${s}</option>`).join("")}</select></label>
+      </div>
+      <label>Headline<input id="ep-head" value="${esc(p.headline)}"/></label>
+      <label>Summary<textarea id="ep-sum" rows="3">${esc(p.summary)}</textarea></label>
+      <label>Skills (comma-separated)<textarea id="ep-skills" rows="3">${esc((p.skills || []).join(", "))}</textarea></label>
+      <label>Certifications (one per line)<textarea id="ep-certs" rows="2">${esc((p.certifications || []).join("\n"))}</textarea></label>
+      <div class="row mt-12">
+        <button type="submit" class="btn btn-primary">Save Verified Changes</button>
+      </div>
+    </form>
+    <details class="mt-16"><summary style="cursor:pointer" class="muted">View Raw Extracted Text</summary><div class="pre-box mt-12">${esc(r.raw_text)}</div></details>
+  `);
+  $("#edit-profile-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api(`/api/resumes/${id}`, { method: "PATCH", body: { label: $("#ep-label").value, career_track: $("#ep-track").value } });
+      await api(`/api/resumes/${id}/profile`, {
+        method: "PUT",
+        body: {
+          full_name: $("#ep-name").value, email: $("#ep-email").value, phone: $("#ep-phone").value,
+          location: $("#ep-loc").value, total_experience_years: Number($("#ep-yrs").value),
+          seniority_level: $("#ep-sen").value, career_track: $("#ep-track").value,
+          headline: $("#ep-head").value, summary: $("#ep-sum").value,
+          skills: $("#ep-skills").value.split(",").map((x) => x.trim()).filter(Boolean),
+          certifications: $("#ep-certs").value.split("\n").map((x) => x.trim()).filter(Boolean),
+        },
+      });
+      toast("Resume profile updated & all jobs re-matched.");
+      $("#modal-backdrop").classList.add("hidden");
+      renderResumes($("#page-content"));
+    } catch (err) { toast(err.message, true); }
+  });
+};
+window.setDefaultResume = async (id) => { await api(`/api/resumes/${id}`, { method: "PATCH", body: { is_default: true } }); toast("Default resume updated."); renderResumes($("#page-content")); };
+window.reanalyzeResume = async (id) => { toast("Re-analyzing…"); await api(`/api/resumes/${id}/reanalyze`, { method: "POST" }); toast("Resume re-analyzed."); renderResumes($("#page-content")); };
+window.deleteResume = async (id) => { if (!confirm("Delete this resume and its original file?")) return; await api(`/api/resumes/${id}`, { method: "DELETE" }); toast("Resume deleted."); renderResumes($("#page-content")); };
+window.resolveConflict = async (id) => { const note = prompt("Verification note:", "Confirmed correct value in Master Profile"); if (note === null) return; await api(`/api/resumes/conflicts/${id}/resolve`, { method: "POST", body: { note } }); toast("Conflict marked verified."); renderResumes($("#page-content")); };
+
+// ==================== 3. MASTER PROFILE ====================
+async function renderMasterProfile(el) {
+  const m = await api("/api/profile/master");
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-header"><h3>Master Candidate Profile (Separate from Resume-Specific Profiles)</h3></div>
+      <form id="master-form">
+        <div class="form-grid">
+          <label>Full Name<input id="mp-name" value="${esc(m.full_name)}"/></label>
+          <label>Email<input id="mp-email" value="${esc(m.email)}"/></label>
+          <label>Phone<input id="mp-phone" value="${esc(m.phone)}"/></label>
+          <label>City<input id="mp-city" value="${esc(m.current_city)}"/></label>
+          <label>Country<input id="mp-country" value="${esc(m.current_country)}"/></label>
+          <label>Timezone<input id="mp-tz" value="${esc(m.timezone)}"/></label>
+          <label>Min Salary (USD/yr)<input type="number" id="mp-smin" value="${m.expected_salary_min_usd ?? ""}"/></label>
+          <label>Max Salary (USD/yr)<input type="number" id="mp-smax" value="${m.expected_salary_max_usd ?? ""}"/></label>
+          <label>Expected Hourly Rate (USD/hr)<input type="number" id="mp-hr" value="${m.expected_hourly_rate_usd ?? ""}"/></label>
+          <label>Notice Period (days)<input type="number" id="mp-notice" value="${m.notice_period_days}"/></label>
+          <label>LinkedIn URL<input id="mp-li" value="${esc(m.linkedin_url)}"/></label>
+          <label>GitHub URL<input id="mp-gh" value="${esc(m.github_url)}"/></label>
+          <label>Portfolio URL<input id="mp-port" value="${esc(m.portfolio_url)}"/></label>
+        </div>
+        <label>Work Authorization Statement<input id="mp-auth" value="${esc(m.work_authorization)}"/></label>
+        <label>Approved Q&amp;A Bank (JSON object of pre-approved answers)<textarea id="mp-qa" rows="5">${esc(JSON.stringify(m.approved_qa_bank || {}, null, 2))}</textarea></label>
+        <label>Bio<textarea id="mp-bio" rows="3">${esc(m.bio)}</textarea></label>
+        <button type="submit" class="btn btn-primary">Save Master Profile</button>
+      </form>
+    </div>
+  `;
+  $("#master-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const qa = JSON.parse($("#mp-qa").value || "{}");
+      await api("/api/profile/master", {
+        method: "PUT",
+        body: {
+          full_name: $("#mp-name").value, email: $("#mp-email").value, phone: $("#mp-phone").value,
+          current_city: $("#mp-city").value, current_country: $("#mp-country").value, timezone: $("#mp-tz").value,
+          expected_salary_min_usd: $("#mp-smin").value ? Number($("#mp-smin").value) : null,
+          expected_salary_max_usd: $("#mp-smax").value ? Number($("#mp-smax").value) : null,
+          expected_hourly_rate_usd: $("#mp-hr").value ? Number($("#mp-hr").value) : null,
+          notice_period_days: Number($("#mp-notice").value || 30),
+          linkedin_url: $("#mp-li").value, github_url: $("#mp-gh").value, portfolio_url: $("#mp-port").value,
+          work_authorization: $("#mp-auth").value, approved_qa_bank: qa, bio: $("#mp-bio").value,
+        },
+      });
+      toast("Master profile saved.");
+    } catch (err) { toast(err.message, true); }
+  });
+}
+
+// ==================== 4 & 5. JOBS & FREELANCE ====================
+async function renderJobs(el, freelanceOnly) {
+  const f = state.jobFilters;
+  const qs = new URLSearchParams({
+    q: f.q, category: f.category, page: f.page, page_size: 20,
+    india_only: f.india_only, hide_rejected: f.hide_rejected,
+    ...(freelanceOnly ? { is_freelance: "true" } : {}),
+  });
+  const data = await api(`/api/jobs?${qs}`);
+
+  el.innerHTML = `
+    <div class="card mb-12">
+      <div class="row">
+        <input id="jf-q" placeholder="Search title, company, description…" value="${esc(f.q)}" style="max-width:260px"/>
+        <select id="jf-cat" style="max-width:170px">
+          <option value="">All Categories</option>
+          <option value="excellent" ${f.category==="excellent"?"selected":""}>Excellent (85+)</option>
+          <option value="strong" ${f.category==="strong"?"selected":""}>Strong (70–84)</option>
+          <option value="manual_review" ${f.category==="manual_review"?"selected":""}>Manual Review (55–69)</option>
+          <option value="reject" ${f.category==="reject"?"selected":""}>Rejected</option>
+        </select>
+        <label class="checkbox-row" style="margin:0"><input type="checkbox" id="jf-india" ${f.india_only?"checked":""}/> India Eligible Only</label>
+        <label class="checkbox-row" style="margin:0"><input type="checkbox" id="jf-norej" ${f.hide_rejected?"checked":""}/> Hide Hard-Rejected</label>
+        <button id="jf-apply" class="btn btn-primary btn-sm">Filter</button>
+        <div class="spacer"></div>
+        <button id="jf-import" class="btn btn-sm">+ Manual Import</button>
+        <button id="jf-discover" class="btn btn-sm btn-success">Discover Live Jobs</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-header"><h3>${freelanceOnly ? "Freelance & AI Evaluation Projects" : "Discovered Remote Opportunities"} (${data.total})</h3></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Score</th><th>Title &amp; Company</th><th>Remote / India</th><th>Best Resume</th><th>Salary / Budget</th><th>Actions</th></tr></thead>
+        <tbody>
+          ${data.items.length === 0 ? `<tr><td colspan="6" class="muted">No opportunities match your filters. Try running Live Discovery or loading Fictional Demo Data from Overview.</td></tr>` : ""}
+          ${data.items.map((j) => {
+            const m = j.match || {};
+            return `
+            <tr>
+              <td style="min-width:110px"><b>${m.overall_score ?? 0}%</b><div class="bar ${barClass(m.overall_score ?? 0)}"><span style="width:${m.overall_score ?? 0}%"></span></div><div class="mt-12">${catBadge(m.category)}</div></td>
+              <td>
+                <b>${esc(j.title)}</b> ${j.is_sample ? `<span class="badge badge-warning">FICTIONAL SAMPLE</span>` : ""} ${j.injection_warning ? `<span class="badge badge-danger">Prompt Injection Flagged</span>` : ""}
+                <div class="muted">${esc(j.company)} · <code>${esc(j.platform)}</code> · ${esc(j.employment_type)}</div>
+              </td>
+              <td>
+                <span class="badge ${j.india_eligible ? "badge-success" : "badge-danger"}">${esc(j.remote_status)} / ${esc(j.eligibility_tier)}</span>
+                <div class="muted" style="max-width:220px">${esc(j.location_raw)}</div>
+              </td>
+              <td>${esc(m.best_resume_label || "—")}</td>
+              <td class="muted">${esc(j.salary_raw || j.budget_raw || "Unlisted")}</td>
+              <td>
+                <div class="row">
+                  <button class="btn btn-sm" onclick="viewJobModal(${j.id})">Inspect</button>
+                  ${!m.hard_rejected ? `<button class="btn btn-sm btn-primary" onclick="prepareApp(${j.id})">Prepare</button>` : ""}
+                </div>
+              </td>
+            </tr>`;
+          }).join("")}
+        </tbody>
+      </table></div>
+    </div>
+  `;
+
+  $("#jf-apply").addEventListener("click", () => {
+    state.jobFilters.q = $("#jf-q").value;
+    state.jobFilters.category = $("#jf-cat").value;
+    state.jobFilters.india_only = $("#jf-india").checked;
+    state.jobFilters.hide_rejected = $("#jf-norej").checked;
+    renderJobs(el, freelanceOnly);
+  });
+  $("#jf-discover").addEventListener("click", async () => {
+    toast("Running live discovery across enabled API/RSS platforms…");
+    try {
+      const res = await api("/api/jobs/discover", { method: "POST", body: { limit: 15 } });
+      toast(`Found ${res.new_jobs} new remote opportunity(ies)!`);
+      renderJobs(el, freelanceOnly);
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#jf-import").addEventListener("click", () => openManualImportModal(freelanceOnly));
+}
+
+function openManualImportModal(isFreelance) {
+  openModal("Manual Job / Freelance Import", `
+    <form id="manual-job-form">
+      <div class="form-grid">
+        <label>Platform Slug<input id="mj-plat" value="${isFreelance ? "upwork" : "linkedin"}"/></label>
+        <label>Company / Client<input id="mj-comp" required/></label>
+        <label>Job / Project Title<input id="mj-title" required/></label>
+        <label>Location Text<input id="mj-loc" value="Remote - Worldwide"/></label>
+        <label>Type<select id="mj-type"><option value="full_time">full_time</option><option value="part_time">part_time</option><option value="freelance" ${isFreelance?"selected":""}>freelance</option><option value="contract">contract</option><option value="ai_task">ai_task</option><option value="internship">internship</option></select></label>
+        <label>Salary / Budget<input id="mj-sal" placeholder="e.g. $40,000/yr or $25/hr"/></label>
+      </div>
+      <label>Source URL<input id="mj-url" placeholder="https://..."/></label>
+      <label>Full Job Description<textarea id="mj-desc" rows="6" required></textarea></label>
+      <button type="submit" class="btn btn-primary">Import &amp; Match Against All Resumes</button>
+    </form>
+  `);
+  $("#manual-job-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api("/api/jobs/import", {
+        method: "POST",
+        body: {
+          platform: $("#mj-plat").value, company: $("#mj-comp").value, title: $("#mj-title").value,
+          location_raw: $("#mj-loc").value, employment_type: $("#mj-type").value,
+          is_freelance: $("#mj-type").value === "freelance", salary_raw: $("#mj-sal").value,
+          source_url: $("#mj-url").value, description: $("#mj-desc").value,
+        },
+      });
+      toast(`Imported & matched at ${res.job.match?.overall_score ?? 0}% (${res.job.match?.category}).`);
+      $("#modal-backdrop").classList.add("hidden");
+      navigate(state.page);
+    } catch (err) { toast(err.message, true); }
+  });
+}
+
+window.viewJobModal = async (id) => {
+  const j = await api(`/api/jobs/${id}`);
+  const m = j.match || {};
+  openModal(j.title, `
+    <p><b>${esc(j.company)}</b> · <code>${esc(j.platform)}</code> · ${esc(j.location_raw)} ${j.source_url ? `· <a href="${esc(j.source_url)}" target="_blank">Open Source</a>` : ""}</p>
+    ${m.hard_rejected ? `<div class="alert alert-error"><b>HARD REJECTED:</b> ${esc((m.rejection_reasons || []).join(" | "))}</div>` : `<div class="alert alert-ok"><b>Recommended Strategy:</b> ${esc(m.recommended_strategy)}</div>`}
+    <h4>Match Score Across Every Uploaded Resume</h4>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Resume</th><th>Track</th><th>Score</th><th>Skills</th><th>Exp</th><th>Loc</th><th>Edu</th></tr></thead>
+      <tbody>
+        ${(m.resume_scores || []).map((rs) => `
+          <tr>
+            <td><b>${esc(rs.resume_label)}</b></td>
+            <td class="muted">${esc(rs.career_track)}</td>
+            <td><b>${rs.overall_score}%</b></td>
+            <td>${rs.breakdown.skills}%</td>
+            <td>${rs.breakdown.experience}%</td>
+            <td>${rs.breakdown.location}%</td>
+            <td>${rs.breakdown.education}%</td>
+          </tr>`).join("")}
+      </tbody>
+    </table></div>
+    <div class="grid grid-2 mt-12">
+      <div><h4>Matched Skills</h4><div class="tag-list">${(m.matched_skills || []).map((s) => `<span class="tag tag-hit">${esc(s)}</span>`).join("") || "None"}</div></div>
+      <div><h4>Missing Skills</h4><div class="tag-list">${(m.missing_skills || []).map((s) => `<span class="tag tag-miss">${esc(s)}</span>`).join("") || "None"}</div></div>
+    </div>
+    <h4 class="mt-12">Reasons</h4>
+    <ul class="muted">${(m.reasons || []).map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+    <details class="mt-12"><summary class="muted" style="cursor:pointer">Job Description</summary><div class="pre-box mt-12">${esc(j.description)}</div></details>
+    ${!m.hard_rejected ? `<div class="row mt-16"><button class="btn btn-primary" onclick="$('#modal-backdrop').classList.add('hidden');prepareApp(${j.id})">Prepare Tailored Application</button></div>` : ""}
+  `);
+};
+
+window.prepareApp = async (jobId) => {
+  try {
+    toast("Preparing tailored application & selecting strongest resume…");
+    await api("/api/applications", { method: "POST", body: { job_id: jobId } });
+    toast("Application prepared and added to Tracker!");
+    navigate("tracker");
+  } catch (err) { toast(err.message, true); }
+};
+
+// ==================== 6. AI JOB MATCHING ====================
+async function renderMatching(el) {
+  const data = await api("/api/jobs?page_size=40&sort=score_desc");
+  el.innerHTML = `
+    <div class="card mb-12"><div class="row">
+      <p class="muted" style="margin:0">Every job is evaluated against every uploaded resume independently. Hard eligibility overrides always take priority.</p>
+      <div class="spacer"></div>
+      <button id="rematch-btn" class="btn btn-primary btn-sm">Re-Match All Jobs</button>
+    </div></div>
+    <div class="grid grid-2">
+      ${data.items.map((j) => {
+        const m = j.match || {};
+        return `
+        <div class="card">
+          <div class="card-header">
+            <div><h3>${esc(j.title)}</h3><p class="muted">${esc(j.company)} · ${esc(j.location_raw)}</p></div>
+            <div>${catBadge(m.category)} <b style="margin-left:6px">${m.overall_score ?? 0}%</b></div>
+          </div>
+          ${m.hard_rejected ? `<div class="alert alert-error">${esc((m.rejection_reasons||[]).join(" | "))}</div>` : ""}
+          <div class="table-wrap"><table>
+            <tbody>
+              ${(m.resume_scores || []).map((rs, i) => `<tr><td>${i===0?"🏆 ":""}${esc(rs.resume_label)}</td><td style="width:120px"><div class="bar ${barClass(rs.overall_score)}"><span style="width:${rs.overall_score}%"></span></div></td><td><b>${rs.overall_score}%</b></td></tr>`).join("")}
+            </tbody>
+          </table></div>
+          <div class="row mt-12">
+            <button class="btn btn-sm" onclick="viewJobModal(${j.id})">Full Breakdown</button>
+            ${!m.hard_rejected ? `<button class="btn btn-sm btn-primary" onclick="prepareApp(${j.id})">Prepare Application</button>` : ""}
+          </div>
+        </div>`;
+      }).join("")}
+    </div>
+  `;
+  $("#rematch-btn").addEventListener("click", async () => {
+    const res = await api("/api/jobs/rematch", { method: "POST" });
+    toast(`Re-matched ${res.total} jobs (${res.excellent} excellent, ${res.strong} strong, ${res.reject} rejected).`);
+    renderMatching(el);
+  });
+}
+
+// ==================== 7. APPLICATION TRACKER ====================
+async function renderTracker(el) {
+  const data = await api("/api/applications?page_size=50");
+  const statuses = ["discovered","analysed","eligible","rejected","prepared","awaiting_approval","submitted","application_failed","interview","assessment","offer","rejected_by_employer","withdrawn"];
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-header"><h3>Application Tracker (${data.total})</h3></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Job &amp; Company</th><th>Resume Used</th><th>Status</th><th>Verified</th><th>Updated</th><th>Actions</th></tr></thead>
+        <tbody>
+          ${data.items.length === 0 ? `<tr><td colspan="6" class="muted">No applications prepared yet. Select an eligible job and click Prepare.</td></tr>` : ""}
+          ${data.items.map((a) => `
+            <tr>
+              <td><b>${esc(a.job?.title)}</b> ${a.job?.is_sample ? `<span class="badge badge-warning">Sample</span>` : ""}<div class="muted">${esc(a.job?.company)} · <code>${esc(a.job?.platform)}</code> · ${a.job?.match_score ?? 0}%</div></td>
+              <td>${esc(a.resume_label || "—")}</td>
+              <td>
+                <select onchange="updateAppStatus(${a.id}, this.value)" style="width:160px">
+                  ${statuses.map((s) => `<option value="${s}" ${a.status===s?"selected":""}>${s.replace(/_/g," ")}</option>`).join("")}
+                </select>
+              </td>
+              <td>${a.verified_submission ? `<span class="badge badge-success">Verified</span>` : `<span class="badge badge-muted">No</span>`}</td>
+              <td class="muted">${a.updated_at ? new Date(a.updated_at).toLocaleDateString() : ""}</td>
+              <td><div class="row">
+                <button class="btn btn-sm" onclick="openAppDetail(${a.id})">Review</button>
+                <button class="btn btn-sm btn-primary" onclick="runPlaywright(${a.id})">Auto-Fill Form</button>
+              </div></td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table></div>
+    </div>
+  `;
+  state.cache.apps = data.items;
+}
+window.updateAppStatus = async (id, st) => { await api(`/api/applications/${id}`, { method: "PATCH", body: { status: st } }); toast(`Status updated to ${st}.`); };
+window.openAppDetail = (id) => {
+  const a = (state.cache.apps || []).find((x) => x.id === id);
+  if (!a) return;
+  openModal(`Application #${a.id}: ${a.job?.title}`, `
+    <p><b>Company:</b> ${esc(a.job?.company)} · <b>Resume:</b> ${esc(a.resume_label)} · <b>Status:</b> ${statusBadge(a.status)}</p>
+    ${a.blocked_reason ? `<div class="alert alert-warn">${esc(a.blocked_reason)}</div>` : ""}
+    ${a.external_reference ? `<div class="alert alert-ok">Confirmation Reference: <b>${esc(a.external_reference)}</b></div>` : ""}
+    ${a.rate_recommendation ? `<p><b>Rate Recommendation:</b> ${esc(a.rate_recommendation)}</p>` : ""}
+    <h4>${a.job?.is_freelance ? "Proposal" : "Cover Letter"}</h4>
+    <div class="pre-box">${esc(a.proposal_text || a.cover_letter || "(None generated yet)")}</div>
+    ${a.form_snapshot?.filled_fields?.length ? `<h4 class="mt-12">Playwright Filled Fields</h4><div class="pre-box">${esc(JSON.stringify(a.form_snapshot.filled_fields, null, 2))}</div>` : ""}
+  `);
+};
+window.runPlaywright = async (id) => {
+  toast("Launching Playwright browser automation to fill form…");
+  try {
+    const res = await api(`/api/applications/${id}/automate`, { method: "POST", body: { allow_submit: false } });
+    if (res.ok) toast(`Playwright filled ${res.filled_count} field(s). Status: ${res.status}`);
+    else toast(res.reason || (res.blocked_reasons || []).join(" | "), true);
+    renderTracker($("#page-content"));
+  } catch (err) { toast(err.message, true); }
+};
+
+// ==================== 8. GENERATOR ====================
+async function renderGenerator(el) {
+  const [jobs, resumes] = await Promise.all([api("/api/jobs?page_size=50"), api("/api/resumes")]);
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-header"><h3>Cover Letter, Freelance Proposal &amp; Q&amp;A Generator</h3></div>
+      <div class="form-grid">
+        <label>Select Opportunity<select id="gen-job">${jobs.items.map((j) => `<option value="${j.id}">${esc(j.title)} — ${esc(j.company)}</option>`).join("")}</select></label>
+        <label>Select Resume<select id="gen-res"><option value="">Auto-select best matching resume</option>${resumes.items.map((r) => `<option value="${r.id}">${esc(r.label)}</option>`).join("")}</select></label>
+        <label>Document Type<select id="gen-type"><option value="cover_letter">Cover Letter</option><option value="proposal">Freelance Proposal</option><option value="qa_answer">Application Questions Q&amp;A</option></select></label>
+      </div>
+      <label>Custom Notes (or one question per line for Q&amp;A)<textarea id="gen-notes" rows="3" placeholder="Optional emphasis or screening questions…"></textarea></label>
+      <button id="gen-btn" class="btn btn-primary">Generate (Grounded in Selected Resume Only)</button>
+      <div id="gen-output" class="mt-16"></div>
+    </div>
+  `;
+  $("#gen-btn").addEventListener("click", async () => {
+    const type = $("#gen-type").value;
+    const notes = $("#gen-notes").value;
+    try {
+      toast("Generating document…");
+      const res = await api("/api/documents/generate", {
+        method: "POST",
+        body: {
+          job_id: Number($("#gen-job").value),
+          resume_id: $("#gen-res").value ? Number($("#gen-res").value) : null,
+          doc_type: type,
+          custom_instructions: type === "qa_answer" ? "" : notes,
+          questions: type === "qa_answer" ? notes.split("\n").filter(Boolean) : [],
+        },
+      });
+      const text = res.cover_letter || res.proposal || JSON.stringify(res.answers, null, 2);
+      $("#gen-output").innerHTML = `
+        <div class="alert alert-ok">Resume used: <b>${esc(res.resume_label)}</b> · Engine: <code>${esc(res.generated_by || "verified_qa")}</code></div>
+        ${res.rate_recommendation ? `<p><b>Rate Recommendation:</b> ${esc(res.rate_recommendation)}</p>` : ""}
+        <div class="pre-box">${esc(text)}</div>
+      `;
+    } catch (err) { toast(err.message, true); }
+  });
+}
+
+// ==================== 9. WEBSITE INTEGRATIONS ====================
+async function renderPlatforms(el) {
+  const data = await api("/api/platforms");
+  const groups = { remote: "Remote-Specific Platforms", general: "General Job Portals", freelance: "Freelancing Platforms", ai_task: "AI Task, Evaluation & Research" };
+  el.innerHTML = Object.entries(groups).map(([key, title]) => {
+    const rows = data.items.filter((p) => p.category === key);
+    return `
+      <div class="card mb-12">
+        <div class="card-header"><h3>${title} (${rows.length})</h3></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Platform</th><th>Honest Status</th><th>Method</th><th>Auth / Paid Credits</th><th>Enabled</th><th>Notes</th></tr></thead>
+          <tbody>
+            ${rows.map((p) => `
+              <tr>
+                <td><b>${esc(p.name)}</b></td>
+                <td>${statusBadge(p.integration_status)}</td>
+                <td><code>${esc(p.discovery_method)}</code></td>
+                <td class="muted">${p.requires_auth ? "Auth" : "Public"} ${p.has_paid_credits ? "· <b>Paid credits</b>" : ""}</td>
+                <td><input type="checkbox" ${p.enabled?"checked":""} onchange="togglePlatform('${p.slug}', this.checked)" style="width:auto"/></td>
+                <td class="muted">${esc(p.notes)}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table></div>
+      </div>
+    `;
+  }).join("");
+}
+window.togglePlatform = async (slug, enabled) => { await api(`/api/platforms/${slug}`, { method: "PATCH", body: { enabled } }); toast(`${slug} ${enabled ? "enabled" : "disabled"}.`); };
+
+// ==================== 10. OLLAMA CONFIGURATION ====================
+async function renderOllama(el) {
+  const data = await api("/api/ollama/status");
+  const c = data.config;
+  const h = data.health;
+  el.innerHTML = `
+    <div class="grid grid-2">
+      <div class="card">
+        <div class="card-header"><h3>Ollama Server Settings</h3>${h.connected ? `<span class="badge badge-success">Connected</span>` : `<span class="badge badge-danger">Disconnected</span>`}</div>
+        <form id="ollama-form">
+          <label>Ollama Server URL (Local dev or cloud endpoint)<input id="ol-url" value="${esc(c.ollama_base_url)}" required/></label>
+          <label>Model Name (choose installed or type any compatible model)<input id="ol-model" list="ol-models" value="${esc(c.ollama_model)}" placeholder="e.g. llama3.2, qwen2.5, gemma2, deepseek-r1"/><datalist id="ol-models">${(h.models || []).map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist></label>
+          <div class="form-grid">
+            <label>Temperature<input type="number" step="0.05" min="0" max="2" id="ol-temp" value="${c.ollama_temperature}"/></label>
+            <label>Context Window (num_ctx)<input type="number" id="ol-ctx" value="${c.ollama_num_ctx}"/></label>
+            <label>Timeout (seconds)<input type="number" id="ol-to" value="${c.ollama_timeout_seconds}"/></label>
+          </div>
+          <div class="row">
+            <button type="submit" class="btn btn-primary">Save &amp; Check Health</button>
+            <button type="button" id="ol-test" class="btn btn-success">Run Live Generation Test</button>
+          </div>
+        </form>
+        <div id="ol-test-out" class="mt-12"></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><h3>Installed / Available Models</h3></div>
+        ${!h.connected ? `<div class="alert alert-error">${esc(h.error)}</div><p class="muted">Ensure Ollama is running (<code>ollama serve</code>) locally or point to your cloud-hosted Ollama endpoint URL for 24/7 laptop-off operation.</p>` : `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Model</th><th>Size</th><th>Params</th><th>Family</th><th>Use</th></tr></thead>
+            <tbody>
+              ${(h.models || []).map((m) => `<tr><td><code>${esc(m.name)}</code></td><td>${m.size_gb} GB</td><td>${esc(m.parameter_size)}</td><td>${esc(m.family)}</td><td><button class="btn btn-sm" onclick="$('#ol-model').value='${esc(m.name)}'">Select</button></td></tr>`).join("")}
+            </tbody>
+          </table></div>
+        `}
+      </div>
+    </div>
+  `;
+  $("#ollama-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api("/api/ollama/config", {
+        method: "PUT",
+        body: {
+          ollama_base_url: $("#ol-url").value, ollama_model: $("#ol-model").value,
+          ollama_temperature: Number($("#ol-temp").value), ollama_num_ctx: Number($("#ol-ctx").value),
+          ollama_timeout_seconds: Number($("#ol-to").value),
+        },
+      });
+      toast(res.health.connected ? "Ollama connected and saved!" : "Saved, but Ollama server is unreachable.", !res.health.connected);
+      navigate("ollama");
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#ol-test").addEventListener("click", async () => {
+    $("#ol-test-out").innerHTML = `<p class="muted">Testing generation…</p>`;
+    const res = await api("/api/ollama/test", { method: "POST" });
+    $("#ol-test-out").innerHTML = res.ok
+      ? `<div class="alert alert-ok">Test passed in <b>${res.latency_ms}ms</b> using <code>${esc(res.model)}</code>.<div class="mt-12">${esc(res.response)}</div></div>`
+      : `<div class="alert alert-error">${esc(res.error)}</div>`;
+  });
+}
+
+// ==================== 11. AUTOMATION SETTINGS ====================
+async function renderAutomation(el) {
+  const s = await api("/api/automation/settings");
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-header"><h3>Autonomy Mode, Scoring Weights &amp; Safety Controls</h3></div>
+      <form id="auto-form">
+        <div class="form-grid">
+          <label>Operating Mode
+            <select id="as-mode">
+              <option value="discovery" ${s.global_mode==="discovery"?"selected":""}>MODE A — Discovery Only</option>
+              <option value="preparation" ${s.global_mode==="preparation"?"selected":""}>MODE B — Preparation (Fill &amp; Review)</option>
+              <option value="autonomous" ${s.global_mode==="autonomous"?"selected":""}>MODE C — Autonomous (Permitted Auto-Submit)</option>
+            </select>
+          </label>
+          <label>Discovery Schedule Interval
+            <select id="as-int">
+              ${[2,4,8,12,24].map((h) => `<option value="${h}" ${s.schedule_interval_hours===h?"selected":""}>Every ${h} hours</option>`).join("")}
+            </select>
+          </label>
+          <label>Max Daily Applications<input type="number" id="as-max" value="${s.max_daily_applications}"/></label>
+          <label>Min Auto-Apply Score (%)<input type="number" id="as-min" value="${s.min_auto_apply_score}"/></label>
+          <label>Excellent Threshold (%)<input type="number" id="as-te" value="${s.threshold_excellent}"/></label>
+          <label>Strong Threshold (%)<input type="number" id="as-ts" value="${s.threshold_strong}"/></label>
+          <label>Manual Review Threshold (%)<input type="number" id="as-tr" value="${s.threshold_review}"/></label>
+        </div>
+        <h4>Scoring Weights</h4>
+        <div class="form-grid">
+          <label>Technical Skills<input type="number" id="w-sk" value="${s.weight_skills}"/></label>
+          <label>Experience Relevance<input type="number" id="w-ex" value="${s.weight_experience}"/></label>
+          <label>Location Eligibility<input type="number" id="w-loc" value="${s.weight_location}"/></label>
+          <label>Education<input type="number" id="w-ed" value="${s.weight_education}"/></label>
+          <label>Salary Compatibility<input type="number" id="w-sal" value="${s.weight_salary}"/></label>
+          <label>Employment Type<input type="number" id="w-emp" value="${s.weight_employment_type}"/></label>
+        </div>
+        <label class="checkbox-row"><input type="checkbox" id="as-sched" ${s.scheduler_enabled?"checked":""}/> Enable Scheduled Background Discovery</label>
+        <label class="checkbox-row"><input type="checkbox" id="as-legal" ${s.require_approval_for_legal?"checked":""}/> Always Pause for Legal Declarations / Signatures</label>
+        <label class="checkbox-row"><input type="checkbox" id="as-free" ${s.require_approval_for_freelance?"checked":""}/> Require Approval Before Freelance Proposal Submission</label>
+        <label class="checkbox-row"><input type="checkbox" id="as-paid" ${s.allow_paid_credits?"checked":""}/> Allow Paid Application Credits (recommended: OFF)</label>
+        <div class="row mt-12">
+          <button type="submit" class="btn btn-primary">Save Settings &amp; Re-Match</button>
+          <button type="button" id="as-queue" class="btn">Queue Discovery Task Now</button>
+        </div>
+      </form>
+    </div>
+  `;
+  $("#auto-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/automation/settings", {
+        method: "PUT",
+        body: {
+          global_mode: $("#as-mode").value, schedule_interval_hours: Number($("#as-int").value),
+          max_daily_applications: Number($("#as-max").value), min_auto_apply_score: Number($("#as-min").value),
+          threshold_excellent: Number($("#as-te").value), threshold_strong: Number($("#as-ts").value), threshold_review: Number($("#as-tr").value),
+          weight_skills: Number($("#w-sk").value), weight_experience: Number($("#w-ex").value), weight_location: Number($("#w-loc").value),
+          weight_education: Number($("#w-ed").value), weight_salary: Number($("#w-sal").value), weight_employment_type: Number($("#w-emp").value),
+          scheduler_enabled: $("#as-sched").checked, require_approval_for_legal: $("#as-legal").checked,
+          require_approval_for_freelance: $("#as-free").checked, allow_paid_credits: $("#as-paid").checked,
+        },
+      });
+      toast("Automation settings saved & jobs re-matched.");
+      navigate("automation");
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#as-queue").addEventListener("click", async () => {
+    const res = await api("/api/automation/queue-discovery", { method: "POST" });
+    toast(`Queued background discovery task #${res.task_id}.`);
+  });
+}
+
+// ==================== 12. ACTIVITY LOGS ====================
+async function renderLogs(el) {
+  const data = await api("/api/logs?limit=100");
+  el.innerHTML = `<div class="card"><div class="card-header"><h3>Activity Logs (${data.items.length})</h3></div>
+    <div class="table-wrap"><table><thead><tr><th>Time</th><th>Level</th><th>Module</th><th>Action</th><th>Message</th></tr></thead><tbody>
+    ${data.items.map((l) => `<tr><td class="muted">${new Date(l.created_at).toLocaleString()}</td><td><span class="badge ${l.level==="ERROR"||l.level==="CRITICAL"?"badge-danger":l.level==="WARNING"?"badge-warning":"badge-info"}">${esc(l.level)}</span></td><td><code>${esc(l.module)}</code></td><td>${esc(l.action)}</td><td>${esc(l.message)}</td></tr>`).join("")}
+    </tbody></table></div></div>`;
+}
+
+// ==================== 13. NOTIFICATIONS ====================
+async function renderNotifications(el) {
+  const data = await api("/api/notifications");
+  el.innerHTML = `<div class="card"><div class="card-header"><h3>Notifications</h3><button id="mark-all-read" class="btn btn-sm">Mark All Read</button></div>
+    ${data.items.length === 0 ? `<p class="muted">No notifications yet.</p>` : data.items.map((n) => `
+      <div class="alert ${n.severity==="error"?"alert-error":n.severity==="warning"?"alert-warn":"alert-ok"}" style="opacity:${n.is_read?0.65:1}">
+        <b>${esc(n.title)}</b> <span class="muted">· ${new Date(n.created_at).toLocaleString()}</span>
+        <div>${esc(n.message)}</div>
+      </div>`).join("")}
+  </div>`;
+  $("#mark-all-read").addEventListener("click", async () => { await api("/api/notifications/read-all", { method: "POST" }); navigate("notifications"); });
+}
+
+// ==================== 14. CLOUD SERVER STATUS ====================
+async function renderCloud(el) {
+  const s = await api("/api/system/status");
+  el.innerHTML = `
+    <div class="grid grid-3">
+      <div class="card"><h3>Database</h3><p>Status: ${s.database.connected?`<span class="badge badge-success">Connected</span>`:`<span class="badge badge-danger">Down</span>`}</p><p>Dialect: <code>${esc(s.database.dialect)}</code></p><p class="muted">${s.database.production_ready?"PostgreSQL production-ready":"SQLite local dev (switch DATABASE_URL to PostgreSQL in cloud)"}</p></div>
+      <div class="card"><h3>Runtime &amp; Scheduler</h3><p>Python: <code>${esc(s.runtime.python_version)}</code></p><p>Celery/Redis: <code>${s.runtime.celery_enabled?"Enabled":"DB Queue (dev)"}</code></p><p>Scheduler: ${s.scheduler.running?`<span class="badge badge-success">Running</span>`:`<span class="badge badge-warning">Stopped</span>`}</p></div>
+      <div class="card"><h3>Privacy &amp; Backup</h3><p class="muted">Export your metadata or securely wipe personal resume data.</p><div class="row mt-12"><a class="btn btn-sm btn-primary" href="/api/system/export" target="_blank">Export Data</a></div></div>
+    </div>
+    <div class="card mt-16">
+      <div class="card-header"><h3>Background Task Queue</h3></div>
+      <div class="table-wrap"><table><thead><tr><th>ID</th><th>Type</th><th>Status</th><th>Attempts</th><th>Created</th><th>Error</th></tr></thead><tbody>
+        ${s.tasks.length===0?`<tr><td colspan="6" class="muted">No background tasks queued yet.</td></tr>`:s.tasks.map((t) => `<tr><td>#${t.id}</td><td><code>${esc(t.task_type)}</code></td><td>${statusBadge(t.status)}</td><td>${t.attempts}/${t.max_attempts}</td><td class="muted">${new Date(t.created_at).toLocaleString()}</td><td class="muted">${esc(t.last_error)}</td></tr>`).join("")}
+      </tbody></table></div>
+    </div>
+  `;
+}
+
+// Boot
+if (state.token) showApp();
