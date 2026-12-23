@@ -20,7 +20,7 @@ def _build_engine():
     if settings.is_sqlite:
         connect_args = {"check_same_thread": False, "timeout": 30}
     eng = create_engine(
-        settings.DATABASE_URL,
+        settings.sqlalchemy_database_url,
         connect_args=connect_args,
         pool_pre_ping=True,
         future=True,

@@ -63,17 +63,46 @@ If cloud Ollama temporarily disconnects, non-AI operations (resume extraction, e
 
 ---
 
-## Cloud Deployment (Docker Compose — Runs 24/7 Without Your Laptop)
+## Access From Your Phone & Keep It Online 24/7 (Laptop Off)
 
-```bash
-cp .env.example .env
-# Edit .env with strong SECRET_KEY, POSTGRES_PASSWORD, DEFAULT_ADMIN_PASSWORD, OLLAMA_BASE_URL
-docker compose up -d --build
-# To also host Ollama in Docker:
-docker compose --profile with-ollama up -d --build
-```
+Because `localhost:8000` only lives on your laptop, AutoWork AI includes ready-made cloud deployment configs and a **mobile-responsive PWA dashboard** so you can open it from your phone anywhere — even when your laptop is shut off.
 
-Services launched:
+### Option A — Render (Recommended Blueprint, Automatic HTTPS)
+1. Go to [render.com](https://render.com) → **New** → **Blueprint** → select your GitHub repo `92Sohel/autowork-ai`.
+2. Render reads [render.yaml](render.yaml) automatically and provisions:
+   - `autowork-ai` web service (Docker + Playwright + always-on scheduler)
+   - `autowork-db` managed PostgreSQL database
+   - Persistent disk at `/app/data` for uploaded resumes & screenshots
+3. Fill in the prompted environment variables:
+   - `DEFAULT_ADMIN_EMAIL` / `DEFAULT_ADMIN_PASSWORD` (use a strong password!)
+   - `OLLAMA_BASE_URL=https://ollama.com` + `OLLAMA_MODEL` + `OLLAMA_API_KEY` (so AI works with your laptop off)
+   - Optional: `SMTP_ENABLED=true`, `SMTP_USERNAME`, `SMTP_PASSWORD` (Google App Password), `SMTP_FROM_EMAIL`, `SMTP_TO_EMAIL`
+4. Open the generated `https://autowork-ai-xxxx.onrender.com` URL on your phone!
+
+### Option B — Railway (Fastest Docker Deploy)
+1. Go to [railway.com](https://railway.com) → **New Project** → **Deploy from GitHub repo** → `92Sohel/autowork-ai`.
+2. Railway uses [railway.json](railway.json) and `backend/Dockerfile` automatically (and honors `$PORT`).
+3. Add a PostgreSQL service + Volume mounted at `/app/data`, set the same env vars as above, and generate a public HTTPS domain under **Settings → Networking**.
+
+### Option C — Always-On VPS + Docker Compose + Free HTTPS (Oracle Cloud Always Free / Hetzner / DigitalOcean)
+1. SSH into your Ubuntu VPS and install Docker + Docker Compose.
+2. Clone the repo and configure `.env`:
+   ```bash
+   git clone https://github.com/92Sohel/autowork-ai.git
+   cd autowork-ai
+   cp .env.example .env
+   # Edit .env with strong SECRET_KEY, POSTGRES_PASSWORD, DEFAULT_ADMIN_PASSWORD, OLLAMA_BASE_URL=https://ollama.com, OLLAMA_API_KEY=...
+   docker compose up -d --build
+   # To also host Ollama in Docker on the VPS:
+   docker compose --profile with-ollama up -d --build
+   ```
+3. Point a domain to your VPS IP and run Caddy with the included [Caddyfile](Caddyfile) for automatic free Let's Encrypt HTTPS.
+
+### Install AutoWork AI on Your Phone Home Screen (PWA)
+- **Android (Chrome):** Open your deployed `https://...` URL → tap `⋮` → **Add to Home screen / Install app**.
+- **iPhone (Safari):** Open your deployed `https://...` URL → tap **Share** → **Add to Home Screen**.
+
+Services launched in `docker-compose.yml`:
 - `postgres` — Persistent PostgreSQL 16 database
 - `redis` — Broker & result backend
 - `backend` — FastAPI API & dashboard (port 8000)

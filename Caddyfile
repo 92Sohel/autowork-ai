@@ -1,0 +1,6 @@
+# Automatic free HTTPS reverse proxy for VPS deployments (Oracle Cloud / Hetzner / DigitalOcean)
+# Replace your-domain.example with your real domain pointing to your server IP.
+{$DOMAIN:localhost} {
+    encode gzip
+    reverse_proxy backend:8000
+}

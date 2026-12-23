@@ -73,6 +73,16 @@ class Settings(BaseSettings):
     def is_sqlite(self) -> bool:
         return self.DATABASE_URL.startswith("sqlite")
 
+    @property
+    def sqlalchemy_database_url(self) -> str:
+        """Normalize postgres:// URLs from Render/Railway/Heroku for SQLAlchemy 2.x."""
+        url = self.DATABASE_URL
+        if url.startswith("postgres://"):
+            return "postgresql+psycopg2://" + url[len("postgres://"):]
+        if url.startswith("postgresql://") and "+psycopg2" not in url:
+            return "postgresql+psycopg2://" + url[len("postgresql://"):]
+        return url
+
     def ensure_dirs(self) -> None:
         Path(self.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)
         Path(self.SCREENSHOT_DIR).mkdir(parents=True, exist_ok=True)

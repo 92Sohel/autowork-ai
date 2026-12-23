@@ -167,8 +167,22 @@ $("#emergency-stop-btn").addEventListener("click", async () => {
   } catch (err) { toast(err.message, true); }
 });
 
+function closeMobileSidebar() {
+  $("#sidebar")?.classList.remove("open");
+  $("#sidebar-backdrop")?.classList.add("hidden");
+}
+$("#menu-toggle")?.addEventListener("click", () => {
+  $("#sidebar")?.classList.add("open");
+  $("#sidebar-backdrop")?.classList.remove("hidden");
+});
+$("#sidebar-close")?.addEventListener("click", closeMobileSidebar);
+$("#sidebar-backdrop")?.addEventListener("click", closeMobileSidebar);
+
 document.querySelectorAll("#nav-menu .nav-item").forEach((btn) => {
-  btn.addEventListener("click", () => navigate(btn.dataset.page));
+  btn.addEventListener("click", () => {
+    closeMobileSidebar();
+    navigate(btn.dataset.page);
+  });
 });
 
 async function navigate(page) {

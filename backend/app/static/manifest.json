@@ -1,0 +1,18 @@
+{
+  "name": "AutoWork AI",
+  "short_name": "AutoWork AI",
+  "description": "Autonomous Remote Work & Freelancing Agent — access from phone or desktop anytime.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#6366f1",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
