@@ -21,7 +21,11 @@ from app.services.document_generator import (
     generate_freelance_proposal,
 )
 from app.services.duplicate_detector import has_duplicate_application
-from app.services.notification_service import create_notification
+from app.services.notification_service import (
+    create_notification,
+    notify_application_submitted,
+    notify_issue,
+)
 
 router = APIRouter(prefix="/api", tags=["Applications & Documents"])
 
@@ -164,26 +168,62 @@ def update_application(
     a = db.query(Application).filter(Application.id == app_id).first()
     if not a:
         raise HTTPException(status_code=404, detail="Application not found.")
+    previous_status = a.status
     updates = body.model_dump(exclude_unset=True)
     if "status" in updates:
-        if updates["status"] not in VALID_STATUSES:
-            raise HTTPException(status_code=400, detail=f"Invalid status '{updates['status']}'.")
-        if updates["status"] == "submitted" and not a.applied_at:
+        new_status = updates["status"]
+        if new_status not in VALID_STATUSES:
+            raise HTTPException(status_code=400, detail=f"Invalid status '{new_status}'.")
+        if new_status == "submitted" and not a.applied_at:
             a.applied_at = datetime.now(timezone.utc)
-        if updates["status"] in ("interview", "offer"):
+    for k, v in updates.items():
+        setattr(a, k, v)
+    db.commit()
+    db.refresh(a)
+
+    # Fire in-app + email notifications on meaningful status transitions
+    if "status" in updates and updates["status"] != previous_status:
+        new_status = updates["status"]
+        apply_url = a.job.source_url if (a.job and a.job.source_url) else _CATALOG_URLS.get(a.job.platform if a.job else "", "")
+        if new_status == "submitted":
+            notify_application_submitted(
+                db,
+                job_title=a.job.title if a.job else "Unknown role",
+                company=a.job.company if a.job else "Unknown company",
+                platform=a.job.platform if a.job else "unknown",
+                resume_label=a.resume.label if a.resume else "",
+                apply_url=apply_url,
+                external_reference=a.external_reference or "",
+                method="verified" if a.verified_submission else "manual tracker update",
+            )
+        elif new_status == "application_failed":
+            notify_issue(
+                db,
+                title=f"Application Failed: {a.job.title if a.job else 'Unknown'}",
+                details=f"{a.job.company if a.job else ''} ({a.job.platform if a.job else ''}): {a.blocked_reason or 'Marked as failed in tracker.'}",
+                category="application_failed",
+                link="/tracker",
+            )
+        elif new_status == "awaiting_approval":
             create_notification(
                 db,
-                title=f"Application Update: {updates['status'].title()}",
-                message=f"{a.job.title} at {a.job.company} moved to '{updates['status']}'.",
+                title=f"Action Needed: {a.job.title if a.job else 'Application'}",
+                message=f"{a.job.company if a.job else ''} is awaiting your review/approval. {a.blocked_reason or ''}".strip(),
+                category="approval_needed",
+                severity="warning",
+                link="/tracker",
+                also_email=True,
+            )
+        elif new_status in ("interview", "assessment", "offer"):
+            create_notification(
+                db,
+                title=f"Application Update: {new_status.title()}",
+                message=f"{a.job.title} at {a.job.company} moved to '{new_status}'.",
                 category="application_update",
                 severity="success",
                 link="/tracker",
                 also_email=True,
             )
-    for k, v in updates.items():
-        setattr(a, k, v)
-    db.commit()
-    db.refresh(a)
     return _serialize_app(a)
 
 
@@ -242,23 +282,36 @@ async def automate_application_form(
         target_url = f"http://127.0.0.1:8000{target_url}"
     allow_submit = bool(data.get("allow_submit", False))
     res = await run_application_automation(db, a, target_url, allow_submit=allow_submit)
-    if res.get("status") == "awaiting_approval":
+    apply_url = a.job.source_url if (a.job and a.job.source_url) else _CATALOG_URLS.get(a.job.platform if a.job else "", "")
+    if res.get("submitted"):
+        notify_application_submitted(
+            db,
+            job_title=a.job.title,
+            company=a.job.company,
+            platform=a.job.platform,
+            resume_label=a.resume.label if a.resume else "",
+            apply_url=apply_url,
+            external_reference=res.get("external_reference") or "",
+            method="Playwright automated (verified confirmation)",
+        )
+    elif res.get("status") == "awaiting_approval":
+        reason_text = " | ".join(res.get("blocked_reasons") or []) or res.get("reason") or "Prepared and awaiting your review."
         create_notification(
             db,
-            title="Application Ready for Your Approval",
-            message=f"{a.job.title} at {a.job.company}: {res.get('blocked_reasons') or 'Prepared and awaiting review.'}",
+            title=f"Application Paused / Needs Approval: {a.job.title}",
+            message=f"{a.job.company} ({a.job.platform}): {reason_text}\nJob Link: {apply_url}",
             category="approval_needed",
             severity="warning",
             link="/tracker",
-        )
-    elif res.get("submitted"):
-        create_notification(
-            db,
-            title="Application Submitted & Verified",
-            message=f"{a.job.title} at {a.job.company} (ref: {res.get('external_reference') or 'verified'}).",
-            category="application_submitted",
-            severity="success",
-            link="/tracker",
             also_email=True,
+        )
+    elif res.get("status") == "application_failed" or not res.get("ok"):
+        err_text = res.get("reason") or " | ".join(res.get("blocked_reasons") or []) or "Unknown Playwright error."
+        notify_issue(
+            db,
+            title=f"Application Automation Failed: {a.job.title}",
+            details=f"{a.job.company} ({a.job.platform}) failed: {err_text}\nManual Apply Link: {apply_url}",
+            category="application_failed",
+            link="/tracker",
         )
     return res

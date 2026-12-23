@@ -322,3 +322,36 @@ def test_ollama_cloud_model_detection_and_encrypted_api_key(client: TestClient, 
     )
     assert clr.status_code == 200
     assert client.get("/api/ollama/status", headers=auth_headers).json()["config"]["has_api_key"] is False
+
+
+def test_email_confirmation_and_failure_notifications(client: TestClient, auth_headers: dict):
+    # Test email endpoint reports honest error when SMTP host isn't configured
+    te = client.post("/api/notifications/test-email", headers=auth_headers)
+    assert te.status_code == 200
+    assert te.json()["ok"] is False
+    assert te.json()["error"]
+
+    # Saving SMTP password encrypts it and never leaks plaintext
+    upd = client.put(
+        "/api/automation/settings",
+        json={"smtp_enabled": False, "smtp_host": "smtp.example.com", "smtp_port": 587, "smtp_to_email": "me@example.com", "smtp_password": "app-secret-password"},
+        headers=auth_headers,
+    )
+    assert upd.status_code == 200
+    assert upd.json()["has_smtp_password"] is True
+    assert "app-secret-password" not in str(upd.json())
+
+    # Trigger application failure notification
+    apps = client.get("/api/applications?page_size=5", headers=auth_headers).json()["items"]
+    assert len(apps) >= 1
+    app_id = apps[0]["id"]
+    client.patch(f"/api/applications/{app_id}", json={"status": "application_failed"}, headers=auth_headers)
+
+    # Trigger Ollama failure notification
+    client.post("/api/ollama/test", headers=auth_headers)
+
+    notifs = client.get("/api/notifications", headers=auth_headers).json()["items"]
+    categories = {n["category"] for n in notifs}
+    assert "application_submitted" in categories
+    assert "application_failed" in categories
+    assert "ollama_error" in categories

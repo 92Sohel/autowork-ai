@@ -4,9 +4,9 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import routes_applications, routes_jobs, routes_resumes, routes_system
@@ -50,6 +50,27 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    """Log unexpected server failures and notify the user (in-app + email if SMTP enabled)."""
+    logger.exception("Unhandled error on %s %s: %s", request.method, request.url.path, exc)
+    db = SessionLocal()
+    try:
+        from app.services.notification_service import notify_issue
+        notify_issue(
+            db,
+            title=f"Server Error on {request.method} {request.url.path}",
+            details=f"{type(exc).__name__}: {str(exc)[:400]}",
+            category="server_error",
+            link="/logs",
+        )
+    except Exception:
+        pass
+    finally:
+        db.close()
+    return JSONResponse(status_code=500, content={"detail": "Internal server error. Alert recorded in Notifications."})
 
 
 @app.get("/health", tags=["Health"])

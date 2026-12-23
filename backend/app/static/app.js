@@ -1127,16 +1127,82 @@ async function renderLogs(el) {
     </tbody></table></div></div>`;
 }
 
-// ==================== 13. NOTIFICATIONS ====================
+// ==================== 13. NOTIFICATIONS & EMAIL ALERTS ====================
 async function renderNotifications(el) {
-  const data = await api("/api/notifications");
-  el.innerHTML = `<div class="card"><div class="card-header"><h3>Notifications</h3><button id="mark-all-read" class="btn btn-sm">Mark All Read</button></div>
-    ${data.items.length === 0 ? `<p class="muted">No notifications yet.</p>` : data.items.map((n) => `
-      <div class="alert ${n.severity==="error"?"alert-error":n.severity==="warning"?"alert-warn":"alert-ok"}" style="opacity:${n.is_read?0.65:1}">
-        <b>${esc(n.title)}</b> <span class="muted">· ${new Date(n.created_at).toLocaleString()}</span>
-        <div>${esc(n.message)}</div>
-      </div>`).join("")}
-  </div>`;
+  const [data, settings] = await Promise.all([
+    api("/api/notifications"),
+    api("/api/automation/settings"),
+  ]);
+  el.innerHTML = `
+    <div class="card mb-12">
+      <div class="card-header">
+        <h3>Email Alerts &amp; Confirmations (SMTP)</h3>
+        ${settings.smtp_enabled ? `<span class="badge badge-success">Email Alerts Enabled</span>` : `<span class="badge badge-warning">In-App Only (Configure SMTP below)</span>`}
+      </div>
+      <p class="muted mb-12">Get emailed automatically whenever you submit an application (manual or Playwright), hit interview/offer, or when anything fails (automation error, CAPTCHA pause, discovery error, Ollama disconnect, background task failure, or server error).</p>
+      <div class="alert alert-ok" style="font-size:12px">
+        <b>Quick SMTP tip:</b> For Gmail use host <code>smtp.gmail.com</code>, port <code>587</code>, your Gmail address as Username/From, and a <b>Google App Password</b> (not your regular password). Outlook: <code>smtp.office365.com</code> port <code>587</code>. SSL providers: port <code>465</code>.
+      </div>
+      <form id="smtp-form">
+        <label class="checkbox-row"><input type="checkbox" id="smtp-en" ${settings.smtp_enabled ? "checked" : ""}/> Enable Email Confirmations &amp; Failure Alerts</label>
+        <div class="form-grid">
+          <label>Send Alerts To (Recipient Email)<input type="email" id="smtp-to" value="${esc(settings.smtp_to_email)}" placeholder="you@gmail.com"/></label>
+          <label>From Email<input type="email" id="smtp-from" value="${esc(settings.smtp_from_email)}" placeholder="you@gmail.com"/></label>
+          <label>SMTP Host<input id="smtp-host" value="${esc(settings.smtp_host)}" placeholder="smtp.gmail.com"/></label>
+          <label>SMTP Port<input type="number" id="smtp-port" value="${settings.smtp_port || 587}"/></label>
+          <label>SMTP Username<input id="smtp-user" value="${esc(settings.smtp_username)}" placeholder="you@gmail.com"/></label>
+          <label>SMTP Password / App Password ${settings.has_smtp_password ? `<span class="badge badge-success" style="width:fit-content">Saved (encrypted)</span>` : ""}
+            <input type="password" id="smtp-pass" placeholder="${settings.has_smtp_password ? "Leave blank to keep saved password" : "App Password"}" autocomplete="off"/>
+          </label>
+        </div>
+        <div class="row mt-12">
+          <button type="submit" class="btn btn-primary">Save Email Settings</button>
+          <button type="button" id="smtp-test-btn" class="btn btn-success">Send Test Email</button>
+        </div>
+      </form>
+      <div id="smtp-test-out" class="mt-12"></div>
+    </div>
+
+    <div class="card"><div class="card-header"><h3>Notifications History (${data.items.length})</h3><button id="mark-all-read" class="btn btn-sm">Mark All Read</button></div>
+      ${data.items.length === 0 ? `<p class="muted">No notifications yet.</p>` : data.items.map((n) => `
+        <div class="alert ${n.severity==="error"?"alert-error":n.severity==="warning"?"alert-warn":"alert-ok"}" style="opacity:${n.is_read?0.72:1}">
+          <div class="row" style="justify-content:space-between">
+            <span><b>${esc(n.title)}</b> <span class="muted">· ${new Date(n.created_at).toLocaleString()}</span></span>
+            <span class="badge ${n.email_sent ? "badge-success" : "badge-muted"}">${n.email_sent ? "Email Sent" : "In-App Only"}</span>
+          </div>
+          <div class="mt-12" style="white-space:pre-wrap">${esc(n.message)}</div>
+        </div>`).join("")}
+    </div>
+  `;
+
+  $("#smtp-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const body = {
+        smtp_enabled: $("#smtp-en").checked,
+        smtp_to_email: $("#smtp-to").value.trim(),
+        smtp_from_email: $("#smtp-from").value.trim(),
+        smtp_host: $("#smtp-host").value.trim(),
+        smtp_port: Number($("#smtp-port").value || 587),
+        smtp_username: $("#smtp-user").value.trim(),
+      };
+      if ($("#smtp-pass").value) body.smtp_password = $("#smtp-pass").value;
+      await api("/api/automation/settings", { method: "PUT", body });
+      toast("Email notification settings saved.");
+      navigate("notifications");
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#smtp-test-btn").addEventListener("click", async () => {
+    $("#smtp-test-out").innerHTML = `<p class="muted">Sending test email…</p>`;
+    try {
+      const res = await api("/api/notifications/test-email", { method: "POST" });
+      $("#smtp-test-out").innerHTML = res.ok
+        ? `<div class="alert alert-ok">Test email delivered successfully! Check your inbox.</div>`
+        : `<div class="alert alert-error">Failed to send test email: ${esc(res.error)}</div>`;
+    } catch (err) {
+      $("#smtp-test-out").innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+    }
+  });
   $("#mark-all-read").addEventListener("click", async () => { await api("/api/notifications/read-all", { method: "POST" }); navigate("notifications"); });
 }
 

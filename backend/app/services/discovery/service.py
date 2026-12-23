@@ -21,7 +21,7 @@ from app.services.discovery.base import DiscoveredJob
 from app.services.discovery.sample_fixtures import SAMPLE_JOBS, SAMPLE_RESUMES
 from app.services.duplicate_detector import compute_job_content_hash, find_duplicate_job
 from app.services.matching_engine import evaluate_job_match, rematch_all_jobs
-from app.services.notification_service import create_notification
+from app.services.notification_service import create_notification, notify_issue
 from app.services.resume_intelligence import detect_and_persist_conflicts
 from app.services.resume_parser import parse_resume_deterministic
 from app.core.config import get_settings
@@ -167,6 +167,14 @@ async def run_discovery_cycle(
         level="WARNING" if summary["errors"] else "INFO",
         metadata=summary,
     )
+    if summary["errors"]:
+        notify_issue(
+            db,
+            title=f"Job Discovery Error ({len(summary['errors'])} platform(s) failed)",
+            details="\n".join(f"- {e}" for e in summary["errors"]),
+            category="discovery_error",
+            link="/platforms",
+        )
     return {"ok": True, **summary}
 
 

@@ -43,6 +43,7 @@ from app.schemas.schemas import (
 )
 from app.services.discovery.registry import STARTER_SHORTLIST_SLUGS
 from app.services.matching_engine import rematch_all_jobs
+from app.services.notification_service import notify_issue, send_email_detailed
 from app.services.ollama_service import OllamaService
 from app.services.scheduler import enqueue_task, get_scheduler_status, reschedule_discovery
 
@@ -279,7 +280,16 @@ async def update_ollama_config(body: OllamaConfigUpdate, db: Session = Depends(g
 @router.post("/ollama/test")
 async def test_ollama(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     svc = OllamaService.from_db(db)
-    return await svc.test_generation()
+    res = await svc.test_generation()
+    if not res.get("ok"):
+        notify_issue(
+            db,
+            title="Ollama Connection / Generation Failed",
+            details=f"Endpoint: {svc.base_url}\nModel: {svc.model or '(none)'}\nError: {res.get('error', 'Unknown error')}",
+            category="ollama_error",
+            link="/ollama",
+        )
+    return res
 
 
 # --- Automation Settings & Emergency STOP ---
@@ -312,6 +322,7 @@ def get_automation_settings(db: Session = Depends(get_db), _: User = Depends(get
         "smtp_host": cfg.smtp_host,
         "smtp_port": cfg.smtp_port,
         "smtp_username": cfg.smtp_username,
+        "has_smtp_password": bool(cfg.smtp_password_encrypted),
         "smtp_from_email": cfg.smtp_from_email,
         "smtp_to_email": cfg.smtp_to_email,
         "last_successful_run_at": cfg.last_successful_run_at.isoformat() if cfg.last_successful_run_at else None,
@@ -427,6 +438,31 @@ def mark_all_read(db: Session = Depends(get_db), _: User = Depends(get_current_u
     db.query(Notification).update({Notification.is_read: True})
     db.commit()
     return {"ok": True}
+
+
+@router.post("/notifications/test-email")
+def test_email_delivery(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """Send a test email immediately using saved SMTP settings and report the exact result."""
+    ok, err = send_email_detailed(
+        db,
+        subject="Test Notification — Email Alerts Working",
+        body=(
+            "Success! AutoWork AI is configured to email you whenever:\n"
+            "- An application is submitted (manual or automated)\n"
+            "- An application reaches interview, assessment, or offer\n"
+            "- Browser automation fails or pauses for approval (CAPTCHA/legal/credits)\n"
+            "- Job discovery hits a platform error\n"
+            "- Ollama disconnects or fails generation\n"
+            "- A background task or unexpected server error occurs\n"
+        ),
+        force=True,
+    )
+    log_activity(
+        db, "notifications", "test_email",
+        "Test email sent successfully." if ok else f"Test email failed: {err}",
+        level="INFO" if ok else "WARNING",
+    )
+    return {"ok": ok, "error": err}
 
 
 # --- Cloud Server Status & Tasks ---
