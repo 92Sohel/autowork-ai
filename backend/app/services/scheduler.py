@@ -14,7 +14,7 @@ from app.core.logging import log_activity, logger
 from app.models.models import AutomationSettings, AutomationTask
 from app.services.discovery.service import run_discovery_cycle
 from app.services.matching_engine import rematch_all_jobs
-from app.services.notification_service import create_notification
+from app.services.notification_service import create_notification, send_daily_digest
 
 _scheduler: Optional[AsyncIOScheduler] = None
 
@@ -126,6 +126,18 @@ async def scheduled_discovery_tick() -> None:
         db.close()
 
 
+async def scheduled_digest_tick() -> None:
+    db = SessionLocal()
+    try:
+        cfg = db.query(AutomationSettings).filter(AutomationSettings.id == 1).first()
+        if not cfg or cfg.emergency_stop:
+            return
+        send_daily_digest(db, hours=24, force=False)
+        log_activity(db, "scheduler", "daily_digest", "Scheduled daily opportunities digest processed.")
+    finally:
+        db.close()
+
+
 def start_scheduler() -> AsyncIOScheduler:
     global _scheduler
     if _scheduler and _scheduler.running:
@@ -150,6 +162,13 @@ def start_scheduler() -> AsyncIOScheduler:
         scheduled_discovery_tick,
         trigger=IntervalTrigger(hours=interval_hours),
         id="scheduled_discovery",
+        replace_existing=True,
+        max_instances=1,
+    )
+    _scheduler.add_job(
+        scheduled_digest_tick,
+        trigger=IntervalTrigger(hours=24),
+        id="scheduled_daily_digest",
         replace_existing=True,
         max_instances=1,
     )

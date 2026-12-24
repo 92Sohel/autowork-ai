@@ -7,7 +7,8 @@ from typing import Any, Optional
 
 from sqlalchemy.orm import Session
 
-from app.models.models import AutomationSettings, Job, JobMatch, MasterProfile, Resume, ResumeProfile
+from app.models.models import AutomationSettings, Job, JobMatch, MasterProfile, PlatformIntegration, Resume, ResumeProfile
+from app.services.authenticity import evaluate_opportunity_authenticity
 from app.services.duplicate_detector import has_duplicate_application
 from app.services.eligibility import evaluate_remote_and_india_eligibility
 from app.services.skills_taxonomy import extract_skills_from_text
@@ -256,6 +257,26 @@ def evaluate_job_match(db: Session, job: Job) -> JobMatch:
     job.india_eligible = elig.india_eligible
     job.eligibility_tier = elig.eligibility_tier
     job.eligibility_reason = " | ".join(elig.reasons)
+    job.eligibility_flagged_for_review = elig.flagged_for_review
+    job.countries_eligible = elig.countries_eligible
+    job.geographic_restrictions = elig.geographic_restrictions
+    job.timezone_requirements = elig.timezone_requirements
+    job.work_auth_requirements = elig.work_auth_requirements
+    if not job.direct_application_url and job.source_url:
+        job.direct_application_url = job.source_url
+
+    # Independent Authenticity Score (NEVER mixed with Job Match Score)
+    auth = evaluate_opportunity_authenticity(
+        company=job.company,
+        title=job.title,
+        description=job.description,
+        source_url=job.source_url,
+        direct_application_url=job.direct_application_url,
+        platform=job.platform,
+        is_expired=job.is_expired,
+        injection_warning=job.injection_warning,
+        is_sample=job.is_sample,
+    )
 
     hard_rejected = elig.hard_rejected
     rejection_reasons = list(elig.reasons) if elig.hard_rejected else []
@@ -318,6 +339,44 @@ def evaluate_job_match(db: Session, job: Job) -> JobMatch:
     category = "reject" if hard_rejected else _category_for_score(overall_score, cfg)
     strategy = _build_strategy(job, best, elig.reasons, hard_rejected, category)
 
+    # Determine 18-status Opportunity Preservation lifecycle (preserve EVERYTHING — never discard!)
+    plat = db.query(PlatformIntegration).filter(PlatformIntegration.slug == job.platform).first()
+    supports_auto = bool(plat and plat.supports_auto_apply)
+    preserved_terminal = {
+        "SUCCESSFULLY_SUBMITTED", "APPLICATION_IN_PROGRESS", "CAPTCHA_BLOCKED",
+        "LOGIN_REQUIRED", "APPLICATION_FAILED",
+    }
+    if job.opportunity_status not in preserved_terminal:
+        if job.duplicate_of_id:
+            job.opportunity_status = "DUPLICATE_REFERENCE"
+            job.failure_reason = f"Linked duplicate of job #{job.duplicate_of_id}; original source URL preserved."
+        elif job.is_expired:
+            job.opportunity_status = "EXPIRED"
+            job.failure_reason = "Vacancy marked expired."
+        elif auth.status == "SUSPICIOUS":
+            job.opportunity_status = "SUSPICIOUS"
+            job.manual_action_required = "Review red flags carefully before interacting. Never pay fees or share OTP/banking details."
+            job.failure_reason = " | ".join(auth.red_flags)
+        elif auth.status == "ADDITIONAL_VERIFICATION_REQUIRED" and overall_score < 70:
+            job.opportunity_status = "ADDITIONAL_VERIFICATION_REQUIRED"
+            job.manual_action_required = "Verify employer domain, vacancy authenticity, and geographic eligibility manually."
+        elif supports_auto and not hard_rejected and overall_score >= (cfg.threshold_strong if cfg else 70.0):
+            job.opportunity_status = "AUTOMATIC_APPLICATION_AVAILABLE"
+            job.manual_action_required = ""
+        elif not supports_auto and not hard_rejected and overall_score >= (cfg.threshold_strong if cfg else 70.0):
+            job.opportunity_status = "MANUAL_APPLICATION_REQUIRED"
+            job.manual_action_required = f"Open direct application link and apply using '{best['resume_label']}'."
+            job.failure_reason = f"Platform '{job.platform}' requires manual application (no authorized automated submission)."
+        elif overall_score >= (cfg.threshold_excellent if cfg else 85.0):
+            job.opportunity_status = "EXCELLENT_MATCH"
+        elif overall_score >= (cfg.threshold_review if cfg else 55.0):
+            job.opportunity_status = "MATCHED"
+        elif elig.flagged_for_review:
+            job.opportunity_status = "ADDITIONAL_VERIFICATION_REQUIRED"
+            job.manual_action_required = "Check remote eligibility / geographic restrictions manually."
+        else:
+            job.opportunity_status = "VERIFIED" if auth.status == "VERIFIED" else "UNSUPPORTED_APPLICATION"
+
     match = db.query(JobMatch).filter(JobMatch.job_id == job.id).first()
     if not match:
         match = JobMatch(job_id=job.id)
@@ -326,6 +385,10 @@ def evaluate_job_match(db: Session, job: Job) -> JobMatch:
     match.best_resume_id = best_resume_id
     match.overall_score = overall_score
     match.category = category
+    match.authenticity_score = auth.score
+    match.authenticity_status = auth.status
+    match.authenticity_breakdown = auth.breakdown
+    match.authenticity_reasons = auth.reasons
     match.hard_rejected = hard_rejected
     match.rejection_reasons = rejection_reasons
     match.score_breakdown = breakdown
@@ -333,7 +396,7 @@ def evaluate_job_match(db: Session, job: Job) -> JobMatch:
     match.matched_skills = matched_skills
     match.missing_skills = missing_skills
     match.relevant_experience = relevant_exp
-    match.reasons = reasons
+    match.reasons = reasons + ["Note: Match score measures resume-to-JD fit — it is NOT a probability of getting hired."]
     match.recommended_strategy = strategy
     match.evaluation_mode = "deterministic"
     match.evaluated_at = datetime.now(timezone.utc)

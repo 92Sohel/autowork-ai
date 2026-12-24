@@ -41,9 +41,15 @@ from app.schemas.schemas import (
     PlatformUpdate,
     TokenResponse,
 )
+from app.services.authenticity import OPPORTUNITY_STATUSES
 from app.services.discovery.registry import STARTER_SHORTLIST_SLUGS
 from app.services.matching_engine import rematch_all_jobs
-from app.services.notification_service import notify_issue, send_email_detailed
+from app.services.notification_service import (
+    build_daily_digest,
+    notify_issue,
+    send_daily_digest,
+    send_email_detailed,
+)
 from app.services.ollama_service import OllamaService
 from app.services.scheduler import enqueue_task, get_scheduler_status, reschedule_discovery
 
@@ -114,6 +120,7 @@ async def get_overview(db: Session = Depends(get_db), _: User = Depends(get_curr
             "unread_notifications": db.query(Notification).filter(Notification.is_read.is_(False)).count(),
         },
         "platforms": plat_counts,
+        "lifecycle_counts": {st: db.query(Job).filter(Job.opportunity_status == st).count() for st in OPPORTUNITY_STATUSES},
         "ollama": ollama_health,
         "automation": {
             "global_mode": cfg.global_mode if cfg else "preparation",
@@ -463,6 +470,16 @@ def test_email_delivery(db: Session = Depends(get_db), _: User = Depends(get_cur
         level="INFO" if ok else "WARNING",
     )
     return {"ok": ok, "error": err}
+
+
+@router.get("/notifications/digest-preview")
+def preview_daily_digest(hours: int = Query(24, ge=1, le=720), db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    return build_daily_digest(db, hours=hours)
+
+
+@router.post("/notifications/send-digest")
+def send_digest_now(hours: int = Query(24, ge=1, le=720), db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    return send_daily_digest(db, hours=hours, force=True)
 
 
 # --- Cloud Server Status & Tasks ---

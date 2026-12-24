@@ -244,6 +244,13 @@ async function renderOverview(el, ov) {
     </div>
 
     <div class="card mt-16">
+      <div class="card-header"><h3>Opportunity Preservation Lifecycle (Nothing Silently Discarded)</h3></div>
+      <div class="tag-list">
+        ${Object.entries(ov.lifecycle_counts || {}).filter(([, v]) => v > 0).map(([k, v]) => `<span class="badge ${k==="SUSPICIOUS"||k==="APPLICATION_FAILED"?"badge-danger":k==="CAPTCHA_BLOCKED"||k==="LOGIN_REQUIRED"||k==="MANUAL_APPLICATION_REQUIRED"||k==="ADDITIONAL_VERIFICATION_REQUIRED"?"badge-warning":k==="SUCCESSFULLY_SUBMITTED"||k==="EXCELLENT_MATCH"||k==="VERIFIED"?"badge-success":"badge-info"}">${esc(k)}: <b>${v}</b></span>`).join("") || `<span class="muted">No opportunities discovered yet.</span>`}
+      </div>
+    </div>
+
+    <div class="card mt-16">
       <div class="card-header"><h3>Quick Actions</h3></div>
       <div class="row">
         <button id="qa-seed" class="btn btn-warning">Load Fictional Demo (3 Resumes + 7 Mock Jobs)</button>
@@ -605,8 +612,16 @@ async function renderMasterProfile(el) {
 // ==================== 4 & 5. JOBS & FREELANCE ====================
 async function renderJobs(el, freelanceOnly) {
   const f = state.jobFilters;
+  const allStatuses = [
+    "DISCOVERED","AUTHENTICITY_CHECK_PENDING","VERIFIED","ADDITIONAL_VERIFICATION_REQUIRED",
+    "SUSPICIOUS","MATCHED","EXCELLENT_MATCH","RESUME_READY","AUTOMATIC_APPLICATION_AVAILABLE",
+    "APPLICATION_IN_PROGRESS","SUCCESSFULLY_SUBMITTED","CAPTCHA_BLOCKED","LOGIN_REQUIRED",
+    "UNSUPPORTED_APPLICATION","MANUAL_APPLICATION_REQUIRED","APPLICATION_FAILED","EXPIRED","DUPLICATE_REFERENCE",
+  ];
   const qs = new URLSearchParams({
     q: f.q, category: f.category, page: f.page, page_size: 20,
+    opportunity_status: f.opportunity_status || "",
+    manual_queue_only: Boolean(f.manual_queue_only),
     india_only: f.india_only, hide_rejected: f.hide_rejected,
     ...(freelanceOnly ? { is_freelance: "true" } : {}),
   });
@@ -615,40 +630,54 @@ async function renderJobs(el, freelanceOnly) {
   el.innerHTML = `
     <div class="card mb-12">
       <div class="row">
-        <input id="jf-q" placeholder="Search title, company, description…" value="${esc(f.q)}" style="max-width:260px"/>
-        <select id="jf-cat" style="max-width:170px">
-          <option value="">All Categories</option>
+        <input id="jf-q" placeholder="Search title, company, description…" value="${esc(f.q)}" style="max-width:220px"/>
+        <select id="jf-ost" style="max-width:230px">
+          <option value="">All 18 Lifecycle Statuses</option>
+          ${allStatuses.map((st) => `<option value="${st}" ${f.opportunity_status===st?"selected":""}>${st}</option>`).join("")}
+        </select>
+        <select id="jf-cat" style="max-width:160px">
+          <option value="">All Fit Tiers</option>
           <option value="excellent" ${f.category==="excellent"?"selected":""}>Excellent (85+)</option>
           <option value="strong" ${f.category==="strong"?"selected":""}>Strong (70–84)</option>
           <option value="manual_review" ${f.category==="manual_review"?"selected":""}>Manual Review (55–69)</option>
-          <option value="reject" ${f.category==="reject"?"selected":""}>Rejected</option>
+          <option value="reject" ${f.category==="reject"?"selected":""}>Flagged / Low</option>
         </select>
-        <label class="checkbox-row" style="margin:0"><input type="checkbox" id="jf-india" ${f.india_only?"checked":""}/> India Eligible Only</label>
-        <label class="checkbox-row" style="margin:0"><input type="checkbox" id="jf-norej" ${f.hide_rejected?"checked":""}/> Hide Hard-Rejected</label>
+        <label class="checkbox-row" style="margin:0"><input type="checkbox" id="jf-manual" ${f.manual_queue_only?"checked":""}/> Manual Queue</label>
+        <label class="checkbox-row" style="margin:0"><input type="checkbox" id="jf-india" ${f.india_only?"checked":""}/> India Eligible</label>
+        <label class="checkbox-row" style="margin:0"><input type="checkbox" id="jf-norej" ${f.hide_rejected?"checked":""}/> Hide Flagged</label>
         <button id="jf-apply" class="btn btn-primary btn-sm">Filter</button>
         <div class="spacer"></div>
         <button id="jf-import" class="btn btn-sm">+ Manual Import</button>
         <button id="jf-discover" class="btn btn-sm btn-success">Discover Live Jobs</button>
       </div>
+      <p class="muted mt-12">Every discovered listing is preserved (even CAPTCHA-blocked, login-required, or restricted roles). <b>Match Score</b> reflects resume-to-JD fit — <i>not</i> a probability of getting hired. <b>Authenticity Score</b> is evaluated independently.</p>
     </div>
     <div class="card">
-      <div class="card-header"><h3>${freelanceOnly ? "Freelance & AI Evaluation Projects" : "Discovered Remote Opportunities"} (${data.total})</h3></div>
+      <div class="card-header"><h3>${freelanceOnly ? "Freelance & AI Evaluation Projects" : "All Preserved Opportunities"} (${data.total})</h3></div>
       <div class="table-wrap"><table>
-        <thead><tr><th>Score</th><th>Title &amp; Company</th><th>Remote / India</th><th>Best Resume</th><th>Salary / Budget</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Match Fit / Auth</th><th>Title, Company &amp; Status</th><th>Global Eligibility</th><th>Best Resume</th><th>Salary / Budget</th><th>Actions</th></tr></thead>
         <tbody>
           ${data.items.length === 0 ? `<tr><td colspan="6" class="muted">No opportunities match your filters. Try running Live Discovery or loading Fictional Demo Data from Overview.</td></tr>` : ""}
           ${data.items.map((j) => {
             const m = j.match || {};
+            const authSt = m.authenticity_status || "AUTHENTICITY_CHECK_PENDING";
+            const authBadge = authSt === "VERIFIED" ? "badge-success" : authSt === "SUSPICIOUS" ? "badge-danger" : "badge-warning";
             return `
             <tr>
-              <td style="min-width:110px"><b>${m.overall_score ?? 0}%</b><div class="bar ${barClass(m.overall_score ?? 0)}"><span style="width:${m.overall_score ?? 0}%"></span></div><div class="mt-12">${catBadge(m.category)}</div></td>
-              <td>
-                <b>${esc(j.title)}</b> ${j.is_sample ? `<span class="badge badge-warning">FICTIONAL SAMPLE</span>` : ""} ${j.injection_warning ? `<span class="badge badge-danger">Prompt Injection Flagged</span>` : ""}
-                <div class="muted">${esc(j.company)} · <code>${esc(j.platform)}</code> · ${esc(j.employment_type)}</div>
+              <td style="min-width:130px">
+                <div>Fit: <b>${m.overall_score ?? 0}%</b></div>
+                <div class="bar ${barClass(m.overall_score ?? 0)}"><span style="width:${m.overall_score ?? 0}%"></span></div>
+                <div class="mt-12">Auth: <span class="badge ${authBadge}">${m.authenticity_score ?? 50}%</span></div>
               </td>
               <td>
-                <span class="badge ${j.india_eligible ? "badge-success" : "badge-danger"}">${esc(j.remote_status)} / ${esc(j.eligibility_tier)}</span>
+                <b>${esc(j.title)}</b> ${j.is_sample ? `<span class="badge badge-warning">FICTIONAL SAMPLE</span>` : ""} ${j.injection_warning ? `<span class="badge badge-danger">Prompt Injection</span>` : ""}
+                <div class="muted">${esc(j.company)} · <code>${esc(j.platform)}</code> · ${esc(j.employment_type)}</div>
+                <div class="mt-12"><span class="badge badge-info">${esc(j.opportunity_status || "DISCOVERED")}</span></div>
+              </td>
+              <td>
+                <span class="badge ${j.india_eligible ? "badge-success" : "badge-warning"}">${esc(j.remote_status)} / ${esc(j.eligibility_tier)}</span>
                 <div class="muted" style="max-width:220px">${esc(j.location_raw)}</div>
+                ${j.timezone_requirements ? `<div class="muted">TZ: ${esc(j.timezone_requirements)}</div>` : ""}
               </td>
               <td>${esc(m.best_resume_label || "—")}</td>
               <td class="muted">${esc(j.salary_raw || j.budget_raw || "Unlisted")}</td>
@@ -668,6 +697,8 @@ async function renderJobs(el, freelanceOnly) {
 
   $("#jf-apply").addEventListener("click", () => {
     state.jobFilters.q = $("#jf-q").value;
+    state.jobFilters.opportunity_status = $("#jf-ost").value;
+    state.jobFilters.manual_queue_only = $("#jf-manual").checked;
     state.jobFilters.category = $("#jf-cat").value;
     state.jobFilters.india_only = $("#jf-india").checked;
     state.jobFilters.hide_rejected = $("#jf-norej").checked;
@@ -723,8 +754,24 @@ window.viewJobModal = async (id) => {
   const j = await api(`/api/jobs/${id}`);
   const m = j.match || {};
   openModal(j.title, `
-    <p><b>${esc(j.company)}</b> · <code>${esc(j.platform)}</code> · ${esc(j.location_raw)} ${j.apply_url ? `· <a class="btn btn-sm btn-success" href="${esc(j.apply_url)}" target="_blank" rel="noopener noreferrer">Open Job &amp; Apply Manually ↗</a>` : ""}</p>
-    ${m.hard_rejected ? `<div class="alert alert-error"><b>HARD REJECTED:</b> ${esc((m.rejection_reasons || []).join(" | "))}</div>` : `<div class="alert alert-ok"><b>Recommended Strategy:</b> ${esc(m.recommended_strategy)}</div>`}
+    <p><b>${esc(j.company)}</b> · <code>${esc(j.platform)}</code> · <span class="badge badge-info">${esc(j.opportunity_status)}</span> ${j.apply_url ? `· <a class="btn btn-sm btn-success" href="${esc(j.apply_url)}" target="_blank" rel="noopener noreferrer">Open Job &amp; Apply Manually ↗</a>` : ""}</p>
+    <div class="grid grid-2 mb-12">
+      <div class="card" style="background:var(--bg)">
+        <h4>Job Match Score: <b>${m.overall_score ?? 0}%</b></h4>
+        <p class="muted">Fit score measuring resume-to-JD alignment — <b>NOT</b> a probability of getting hired.</p>
+      </div>
+      <div class="card" style="background:var(--bg)">
+        <h4>Authenticity Score: <b>${m.authenticity_score ?? 50}%</b> <span class="badge ${m.authenticity_status==="VERIFIED"?"badge-success":m.authenticity_status==="SUSPICIOUS"?"badge-danger":"badge-warning"}">${esc(m.authenticity_status || "PENDING")}</span></h4>
+        <ul class="muted" style="padding-left:16px;font-size:12px">${(m.authenticity_reasons || []).map((r) => `<li>${esc(r)}</li>`).join("")}</ul>
+      </div>
+    </div>
+    ${j.manual_action_required || j.failure_reason ? `<div class="alert alert-warn"><b>Why Agent Could Not Auto-Apply:</b> ${esc(j.failure_reason || "Manual review required.")}<br/><b>Action Required:</b> ${esc(j.manual_action_required || "Open direct application link and apply manually.")}</div>` : ""}
+    <div class="card mb-12" style="background:var(--bg)">
+      <b>Global Eligibility Metadata (Preserved):</b>
+      <div class="muted mt-12">Countries: ${esc((j.countries_eligible || []).join(", ") || "Unclear")} · Restrictions: ${esc((j.geographic_restrictions || []).join("; ") || "None detected")}</div>
+      <div class="muted">Timezone: ${esc(j.timezone_requirements || "Not specified")} · Work Auth: ${esc(j.work_auth_requirements || "Not specified")} · Location: ${esc(j.location_raw)}</div>
+    </div>
+    ${m.hard_rejected ? `<div class="alert alert-error"><b>AUTO-APPLY BLOCKED (Preserved for Reference):</b> ${esc((m.rejection_reasons || []).join(" | "))}</div>` : `<div class="alert alert-ok"><b>Recommended Strategy:</b> ${esc(m.recommended_strategy)}</div>`}
     <h4>Match Score Across Every Uploaded Resume</h4>
     <div class="table-wrap"><table>
       <thead><tr><th>Resume</th><th>Track</th><th>Score</th><th>Skills</th><th>Exp</th><th>Loc</th><th>Edu</th></tr></thead>
@@ -1172,6 +1219,8 @@ async function renderNotifications(el) {
         <div class="row mt-12">
           <button type="submit" class="btn btn-primary">Save Email Settings</button>
           <button type="button" id="smtp-test-btn" class="btn btn-success">Send Test Email</button>
+          <button type="button" id="digest-preview-btn" class="btn">Preview Daily Digest</button>
+          <button type="button" id="digest-send-btn" class="btn btn-warning">Send Daily Digest Email Now</button>
         </div>
       </form>
       <div id="smtp-test-out" class="mt-12"></div>
@@ -1216,6 +1265,21 @@ async function renderNotifications(el) {
     } catch (err) {
       $("#smtp-test-out").innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
     }
+  });
+  $("#digest-preview-btn").addEventListener("click", async () => {
+    try {
+      const res = await api("/api/notifications/digest-preview");
+      openModal(`Daily Digest Preview: ${res.subject}`, `<div class="pre-box">${esc(res.body)}</div>`);
+    } catch (err) { toast(err.message, true); }
+  });
+  $("#digest-send-btn").addEventListener("click", async () => {
+    $("#smtp-test-out").innerHTML = `<p class="muted">Sending daily digest…</p>`;
+    try {
+      const res = await api("/api/notifications/send-digest", { method: "POST" });
+      $("#smtp-test-out").innerHTML = res.ok
+        ? `<div class="alert alert-ok">Daily Digest emailed! (${res.counts.newly_discovered} new, ${res.counts.strong_matches} strong, ${res.counts.manual_queue} manual)</div>`
+        : `<div class="alert alert-error">Digest saved in-app; email failed: ${esc(res.error)}</div>`;
+    } catch (err) { toast(err.message, true); }
   });
   $("#mark-all-read").addEventListener("click", async () => { await api("/api/notifications/read-all", { method: "POST" }); navigate("notifications"); });
 }

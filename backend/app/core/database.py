@@ -64,3 +64,18 @@ def init_db() -> None:
     from app.models import models  # noqa: F401
     Base.metadata.create_all(bind=engine)
     _ensure_column_exists("automation_settings", "ollama_api_key_encrypted", "TEXT DEFAULT ''")
+    # Opportunity Preservation & Hybrid Autonomous Applications migrations
+    _ensure_column_exists("jobs", "direct_application_url", "VARCHAR(1024) DEFAULT ''")
+    _ensure_column_exists("jobs", "opportunity_status", "VARCHAR(50) DEFAULT 'DISCOVERED'")
+    _ensure_column_exists("jobs", "eligibility_flagged_for_review", "BOOLEAN DEFAULT 0")
+    _ensure_column_exists("jobs", "countries_eligible", "JSON DEFAULT '[]'")
+    _ensure_column_exists("jobs", "geographic_restrictions", "JSON DEFAULT '[]'")
+    _ensure_column_exists("jobs", "timezone_requirements", "VARCHAR(255) DEFAULT ''")
+    _ensure_column_exists("jobs", "work_auth_requirements", "VARCHAR(255) DEFAULT ''")
+    _ensure_column_exists("jobs", "manual_action_required", "TEXT DEFAULT ''")
+    _ensure_column_exists("jobs", "failure_reason", "TEXT DEFAULT ''")
+    _ensure_column_exists("jobs", "deadline_at", "DATETIME")
+    _ensure_column_exists("job_matches", "authenticity_score", "FLOAT DEFAULT 50.0")
+    _ensure_column_exists("job_matches", "authenticity_status", "VARCHAR(50) DEFAULT 'AUTHENTICITY_CHECK_PENDING'")
+    _ensure_column_exists("job_matches", "authenticity_breakdown", "JSON DEFAULT '{}'")
+    _ensure_column_exists("job_matches", "authenticity_reasons", "JSON DEFAULT '[]'")

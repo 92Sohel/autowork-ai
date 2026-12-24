@@ -13,6 +13,7 @@ from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.models.models import Job, JobMatch, PlatformIntegration, Resume, User
 from app.schemas.schemas import ManualJobImport
+from app.services.authenticity import OPPORTUNITY_STATUSES
 from app.services.discovery.base import DiscoveredJob
 from app.services.discovery.registry import PLATFORM_CATALOG
 from app.services.discovery.service import (
@@ -47,6 +48,7 @@ def _serialize_job(job: Job) -> dict[str, Any]:
         "platform": job.platform,
         "external_id": job.external_id,
         "source_url": job.source_url,
+        "direct_application_url": job.direct_application_url or apply_url,
         "apply_url": apply_url,
         "platform_url": _CATALOG_URLS.get(job.platform, ""),
         "company": job.company,
@@ -55,11 +57,20 @@ def _serialize_job(job: Job) -> dict[str, Any]:
         "employment_type": job.employment_type,
         "is_freelance": job.is_freelance,
         "category": job.category,
+        "opportunity_status": job.opportunity_status or "DISCOVERED",
         "remote_status": job.remote_status,
         "location_raw": job.location_raw,
         "india_eligible": job.india_eligible,
         "eligibility_tier": job.eligibility_tier,
         "eligibility_reason": job.eligibility_reason,
+        "eligibility_flagged_for_review": bool(job.eligibility_flagged_for_review),
+        "countries_eligible": job.countries_eligible or [],
+        "geographic_restrictions": job.geographic_restrictions or [],
+        "timezone_requirements": job.timezone_requirements or "",
+        "work_auth_requirements": job.work_auth_requirements or "",
+        "manual_action_required": job.manual_action_required or "",
+        "failure_reason": job.failure_reason or "",
+        "deadline_at": job.deadline_at.isoformat() if job.deadline_at else None,
         "salary_min": job.salary_min,
         "salary_max": job.salary_max,
         "salary_currency": job.salary_currency,
@@ -77,6 +88,11 @@ def _serialize_job(job: Job) -> dict[str, Any]:
         "match": {
             "overall_score": m.overall_score,
             "category": m.category,
+            "match_score_note": "Fit score measuring resume-to-JD alignment — NOT a probability of getting hired.",
+            "authenticity_score": m.authenticity_score if m.authenticity_score is not None else 50.0,
+            "authenticity_status": m.authenticity_status or "AUTHENTICITY_CHECK_PENDING",
+            "authenticity_breakdown": m.authenticity_breakdown or {},
+            "authenticity_reasons": m.authenticity_reasons or [],
             "hard_rejected": m.hard_rejected,
             "rejection_reasons": m.rejection_reasons or [],
             "best_resume_id": m.best_resume_id,
@@ -92,11 +108,23 @@ def _serialize_job(job: Job) -> dict[str, Any]:
     }
 
 
+@router.get("/api/jobs/lifecycle/summary")
+def jobs_lifecycle_summary(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    counts = {st: db.query(Job).filter(Job.opportunity_status == st).count() for st in OPPORTUNITY_STATUSES}
+    counts["TOTAL_PRESERVED"] = db.query(Job).count()
+    return {"statuses": OPPORTUNITY_STATUSES, "counts": counts}
+
+
 @router.get("/api/jobs")
 def list_jobs(
     q: str = "",
     platform: str = "",
     category: str = "",
+    opportunity_status: str = "",
+    manual_queue_only: bool = False,
     employment_type: str = "",
     is_freelance: Optional[bool] = None,
     india_only: bool = False,
@@ -115,6 +143,13 @@ def list_jobs(
         query = query.filter(or_(Job.title.ilike(like), Job.company.ilike(like), Job.description.ilike(like)))
     if platform:
         query = query.filter(Job.platform == platform)
+    if opportunity_status:
+        query = query.filter(Job.opportunity_status == opportunity_status)
+    if manual_queue_only:
+        query = query.filter(Job.opportunity_status.in_([
+            "MANUAL_APPLICATION_REQUIRED", "CAPTCHA_BLOCKED", "LOGIN_REQUIRED",
+            "UNSUPPORTED_APPLICATION", "RESUME_READY", "ADDITIONAL_VERIFICATION_REQUIRED",
+        ]))
     if employment_type:
         query = query.filter(Job.employment_type == employment_type)
     if is_freelance is not None:

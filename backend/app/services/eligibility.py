@@ -64,6 +64,60 @@ class EligibilityResult:
     location_score: float  # 0..100
     hard_rejected: bool
     reasons: list[str] = field(default_factory=list)
+    countries_eligible: list[str] = field(default_factory=list)
+    geographic_restrictions: list[str] = field(default_factory=list)
+    timezone_requirements: str = ""
+    work_auth_requirements: str = ""
+    flagged_for_review: bool = False
+
+
+_TIMEZONE_RE = re.compile(
+    r"\b((?:UTC|GMT)\s*[+-]?\d{1,2}(?::\d{2})?(?:\s*(?:to|[-–])\s*(?:UTC|GMT)?\s*[+-]?\d{1,2}(?::\d{2})?)?|"
+    r"(?:EST|EDT|PST|PDT|CST|CDT|IST|CET|CEST|BST|AEST|SGT|JST)\s*(?:timezone|time\s*zone|overlap|hours)?|"
+    r"async(?:hronous)?\s*/?\s*any\s+time\s*zone|flexible\s+time\s*zone|"
+    r"\d+\s*hours?\s+overlap\s+with\s+(?:US|EU|UK|EST|PST|CET|IST))\b",
+    re.IGNORECASE,
+)
+_WORK_AUTH_RE = re.compile(
+    r"\b((?:US|UK|EU|Canadian|Australian|Indian)\s+work\s+authorization\s+(?:required|preferred)|"
+    r"authorized\s+to\s+work\s+in\s+(?:the\s+)?[A-Za-z ]{2,25}|"
+    r"no\s+visa\s+sponsorship|visa\s+sponsorship\s+(?:available|not\s+available)|"
+    r"W-?2\s+only|C2C\s+allowed|independent\s+contractor|B2B\s+contract)\b",
+    re.IGNORECASE,
+)
+_COUNTRY_NAMES = [
+    "India", "United States", "Canada", "United Kingdom", "Germany", "France",
+    "Netherlands", "Ireland", "Spain", "Italy", "Poland", "Australia", "New Zealand",
+    "Singapore", "Japan", "Brazil", "Mexico", "UAE", "Europe", "APAC", "EMEA", "LATAM",
+]
+
+
+def _extract_global_metadata(text: str, loc: str) -> tuple[list[str], list[str], str, str]:
+    """Extract preserved geographic, timezone & work-auth details without discarding listings."""
+    countries: list[str] = []
+    combined = f"{loc}\n{text[:4000]}"
+    if _WORLDWIDE_RE.search(combined):
+        countries.append("Worldwide")
+    for c in _COUNTRY_NAMES:
+        if re.search(r"\b" + re.escape(c) + r"\b", combined, re.I):
+            countries.append(c)
+    if re.search(r"\b(us|u\.s\.|usa)\b", loc, re.I) and "United States" not in countries:
+        countries.append("United States")
+    if re.search(r"\b(uk)\b", loc, re.I) and "United Kingdom" not in countries:
+        countries.append("United Kingdom")
+    if re.search(r"\b(eu)\b", loc, re.I) and "Europe" not in countries:
+        countries.append("Europe")
+
+    restrictions: list[str] = []
+    for pattern, label in _RESTRICTED_PATTERNS:
+        if pattern.search(combined):
+            restrictions.append(label)
+
+    tz_m = _TIMEZONE_RE.search(combined)
+    tz_text = tz_m.group(0).strip() if tz_m else ""
+    wa_m = _WORK_AUTH_RE.search(combined)
+    wa_text = wa_m.group(0).strip() if wa_m else ""
+    return list(dict.fromkeys(countries)), list(dict.fromkeys(restrictions)), tz_text[:200], wa_text[:200]
 
 
 def evaluate_remote_and_india_eligibility(
@@ -73,12 +127,14 @@ def evaluate_remote_and_india_eligibility(
     platform_is_remote_only: bool = False,
 ) -> EligibilityResult:
     """
-    Strictly evaluate whether a listing is genuinely 100% remote AND eligible from India.
-    Hard rejections ALWAYS override numerical match scores.
+    Evaluate global remote status & India/worldwide eligibility while extracting ALL
+    geographic, timezone, and work-authorization metadata for preservation & review.
+    Never silently discards a discovered opportunity!
     """
     reasons: list[str] = []
     combined = f"{title}\n{location_raw}\n{description[:4000]}"
     loc = (location_raw or "").strip()
+    countries, restrictions, tz_text, wa_text = _extract_global_metadata(description, loc)
 
     # Step 1: Remote vs Hybrid vs On-site
     has_hybrid = bool(_HYBRID_RE.search(combined))
@@ -86,41 +142,64 @@ def evaluate_remote_and_india_eligibility(
     has_remote = platform_is_remote_only or bool(_REMOTE_RE.search(combined))
 
     if has_hybrid:
+        restrictions.append("Hybrid / partial in-office requirement")
         return EligibilityResult(
             remote_status="hybrid",
             india_eligible=False,
             eligibility_tier="restricted_other",
             location_score=0.0,
             hard_rejected=True,
-            reasons=["Rejected: hybrid or partial in-office requirement detected."],
+            reasons=["Flagged: hybrid or partial in-office requirement detected (auto-apply blocked; preserved for reference)."],
+            countries_eligible=countries,
+            geographic_restrictions=list(dict.fromkeys(restrictions)),
+            timezone_requirements=tz_text,
+            work_auth_requirements=wa_text,
+            flagged_for_review=True,
         )
     if has_onsite and not re.search(r"remote\s+or\s+on[- ]?site", combined, re.I):
+        restrictions.append("On-site / relocation requirement")
         return EligibilityResult(
             remote_status="onsite",
             india_eligible=False,
             eligibility_tier="restricted_other",
             location_score=0.0,
             hard_rejected=True,
-            reasons=["Rejected: on-site / office-based / relocation requirement detected."],
+            reasons=["Flagged: on-site / office-based / relocation requirement detected (auto-apply blocked; preserved for reference)."],
+            countries_eligible=countries,
+            geographic_restrictions=list(dict.fromkeys(restrictions)),
+            timezone_requirements=tz_text,
+            work_auth_requirements=wa_text,
+            flagged_for_review=True,
         )
     if not has_remote:
-        # Check if location mentions a specific physical city without remote indicator
         if loc and not re.search(r"remote|anywhere|worldwide|global", loc, re.I):
+            restrictions.append(f"Remote status unconfirmed (location: '{loc}')")
             return EligibilityResult(
                 remote_status="onsite",
                 india_eligible=False,
                 eligibility_tier="restricted_other",
                 location_score=0.0,
                 hard_rejected=True,
-                reasons=[f"Rejected: no remote work confirmation found (location: '{loc}')."],
+                reasons=[f"Flagged: no remote work confirmation found (location: '{loc}'). Preserved for review."],
+                countries_eligible=countries,
+                geographic_restrictions=list(dict.fromkeys(restrictions)),
+                timezone_requirements=tz_text,
+                work_auth_requirements=wa_text,
+                flagged_for_review=True,
             )
+        restrictions.append("Remote eligibility unclear — verify manually")
         return EligibilityResult(
             remote_status="unknown",
             india_eligible=False,
             eligibility_tier="unknown",
             location_score=30.0,
             hard_rejected=True,
-            reasons=["Rejected: remote status is unconfirmed — AutoWork AI requires explicitly remote work."],
+            reasons=["Flagged: remote status is unclear — preserved for manual review."],
+            countries_eligible=countries,
+            geographic_restrictions=list(dict.fromkeys(restrictions)),
+            timezone_requirements=tz_text,
+            work_auth_requirements=wa_text,
+            flagged_for_review=True,
         )
 
     # Step 2: Check explicit geographic restrictions excluding India
@@ -142,38 +221,48 @@ def evaluate_remote_and_india_eligibility(
                 eligibility_tier="restricted_other",
                 location_score=0.0,
                 hard_rejected=True,
-                reasons=[f"Rejected: remote role has {label}."],
+                reasons=[f"Flagged: remote role has {label} (preserved for review; verify eligibility before applying)."],
+                countries_eligible=countries,
+                geographic_restrictions=list(dict.fromkeys(restrictions)),
+                timezone_requirements=tz_text,
+                work_auth_requirements=wa_text,
+                flagged_for_review=True,
             )
 
-    # Check location field strictly (e.g., "Remote (US)" or "Germany" with no India/worldwide cue)
     if loc and _FOREIGN_ONLY_LOC_RE.match(loc) and not allows_india_explicit and not allows_worldwide:
+        restrictions.append(f"Location restricted to '{loc}'")
         return EligibilityResult(
             remote_status="remote",
             india_eligible=False,
             eligibility_tier="restricted_other",
             location_score=0.0,
             hard_rejected=True,
-            reasons=[f"Rejected: remote location appears restricted to '{loc}' (does not list India/Worldwide)."],
+            reasons=[f"Flagged: remote location appears restricted to '{loc}' (preserved for review)."],
+            countries_eligible=countries,
+            geographic_restrictions=list(dict.fromkeys(restrictions)),
+            timezone_requirements=tz_text,
+            work_auth_requirements=wa_text,
+            flagged_for_review=True,
         )
 
     # Step 3: Classify eligible tier
     if allows_india_explicit:
         reasons.append("100% remote and explicitly mentions India eligibility.")
-        return EligibilityResult("remote", True, "india", 100.0, False, reasons)
+        return EligibilityResult("remote", True, "india", 100.0, False, reasons, countries or ["India"], restrictions, tz_text, wa_text, False)
     if allows_worldwide:
         reasons.append("100% remote and open worldwide / anywhere.")
-        return EligibilityResult("remote", True, "worldwide", 100.0, False, reasons)
+        return EligibilityResult("remote", True, "worldwide", 100.0, False, reasons, countries or ["Worldwide"], restrictions, tz_text, wa_text, False)
     if allows_apac:
         reasons.append("100% remote and includes APAC / Asia region.")
-        return EligibilityResult("remote", True, "apac", 90.0, False, reasons)
+        return EligibilityResult("remote", True, "apac", 90.0, False, reasons, countries or ["APAC"], restrictions, tz_text, wa_text, False)
     if not loc or re.fullmatch(r"\s*remote\s*", loc, re.I):
-        reasons.append("Remote listing without explicit country restriction; verify India eligibility during review.")
-        return EligibilityResult("remote", True, "unknown", 68.0, False, reasons)
+        reasons.append("Remote listing without explicit country restriction; flagged to verify geographic eligibility.")
+        return EligibilityResult("remote", True, "unknown", 68.0, False, reasons, countries, restrictions, tz_text, wa_text, True)
 
-    # If location lists multiple countries including India
     if "india" in loc.lower():
         reasons.append(f"100% remote; location includes India ({loc}).")
-        return EligibilityResult("remote", True, "india", 100.0, False, reasons)
+        return EligibilityResult("remote", True, "india", 100.0, False, reasons, countries or ["India"], restrictions, tz_text, wa_text, False)
 
-    reasons.append(f"Remote location '{loc}' does not clearly confirm India acceptance — requires verification.")
-    return EligibilityResult("remote", False, "restricted_other", 20.0, True, reasons)
+    restrictions.append(f"Remote eligibility unclear for '{loc}'")
+    reasons.append(f"Flagged: remote location '{loc}' does not confirm worldwide/India acceptance — preserved for review.")
+    return EligibilityResult("remote", False, "restricted_other", 20.0, True, reasons, countries, list(dict.fromkeys(restrictions)), tz_text, wa_text, True)

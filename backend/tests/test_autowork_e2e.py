@@ -355,3 +355,83 @@ def test_email_confirmation_and_failure_notifications(client: TestClient, auth_h
     assert "application_submitted" in categories
     assert "application_failed" in categories
     assert "ollama_error" in categories
+
+
+def test_opportunity_preservation_authenticity_and_daily_digest(client: TestClient, auth_headers: dict):
+    from app.services.authenticity import OPPORTUNITY_STATUSES, evaluate_opportunity_authenticity
+
+    # All 18 exact lifecycle statuses exposed via summary API
+    summary = client.get("/api/jobs/lifecycle/summary", headers=auth_headers)
+    assert summary.status_code == 200
+    assert len(summary.json()["statuses"]) == 18
+    assert set(OPPORTUNITY_STATUSES) == set(summary.json()["statuses"])
+    assert summary.json()["counts"]["TOTAL_PRESERVED"] >= 7
+
+    # Independent Authenticity Scorer catches suspicious scam signals
+    scam = evaluate_opportunity_authenticity(
+        company="QuickCash Inc",
+        title="Remote Data Entry",
+        description="Guaranteed income $5000 per week no experience. Pay registration fee and send your OTP on Telegram only.",
+        source_url="http://bit.ly/suspicious",
+    )
+    assert scam.status == "SUSPICIOUS"
+    assert scam.score < 45
+    assert len(scam.red_flags) >= 2
+
+    # Import suspicious job manually — MUST be preserved (never discarded!)
+    imp = client.post(
+        "/api/jobs/import",
+        json={
+            "platform": "manual_import",
+            "company": "QuickCash Inc",
+            "title": "Remote Data Entry Urgent",
+            "location_raw": "Remote - EST overlap, US work authorization preferred",
+            "description": "Remote work. Pay registration fee and contact HR on Telegram only. Send your OTP to verify.",
+            "source_url": "http://bit.ly/scamjob",
+        },
+        headers=auth_headers,
+    )
+    assert imp.status_code == 200
+    j = imp.json()["job"]
+    assert j["opportunity_status"] == "SUSPICIOUS"
+    assert j["match"]["authenticity_status"] == "SUSPICIOUS"
+    assert "NOT a probability" in j["match"]["match_score_note"]
+    assert j["timezone_requirements"]
+
+    # Import duplicate job — MUST be preserved as DUPLICATE_REFERENCE linked to original
+    dup_imp = client.post(
+        "/api/jobs/import",
+        json={
+            "platform": "manual_import",
+            "company": "QuickCash Inc",
+            "title": "Remote Data Entry Urgent",
+            "location_raw": "Remote - Worldwide",
+            "description": "Duplicate mirror listing of the same role.",
+            "source_url": "https://example.org/mirror",
+        },
+        headers=auth_headers,
+    )
+    assert dup_imp.status_code == 200
+    assert dup_imp.json()["job"]["opportunity_status"] == "DUPLICATE_REFERENCE"
+    assert dup_imp.json()["job"]["duplicate_of_id"] == j["id"]
+
+    # Daily Digest preview includes all 9 required sections
+    digest = client.get("/api/notifications/digest-preview", headers=auth_headers)
+    assert digest.status_code == 200
+    body = digest.json()["body"]
+    for header in (
+        "1. Newly Discovered Opportunities",
+        "2. Verified Opportunities",
+        "3. Strong & Excellent Matches",
+        "4. Applications Successfully Submitted",
+        "5. CAPTCHA-Blocked Applications",
+        "6. Unsupported Applications",
+        "7. Suspicious Opportunities",
+        "8. Expired Listings",
+        "9. Outstanding Manual Applications Queue",
+    ):
+        assert header in body, f"Missing digest section: {header}"
+
+    # Clean up test-imported scam & duplicate rows
+    client.delete(f"/api/jobs/{dup_imp.json()['job']['id']}", headers=auth_headers)
+    client.delete(f"/api/jobs/{j['id']}", headers=auth_headers)

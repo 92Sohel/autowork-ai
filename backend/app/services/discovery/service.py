@@ -21,7 +21,11 @@ from app.services.discovery.base import DiscoveredJob
 from app.services.discovery.sample_fixtures import SAMPLE_JOBS, SAMPLE_RESUMES
 from app.services.duplicate_detector import compute_job_content_hash, find_duplicate_job
 from app.services.matching_engine import evaluate_job_match, rematch_all_jobs
-from app.services.notification_service import create_notification, notify_issue
+from app.services.notification_service import (
+    create_notification,
+    notify_issue,
+    notify_manual_application_required,
+)
 from app.services.resume_intelligence import detect_and_persist_conflicts
 from app.services.resume_parser import parse_resume_deterministic
 from app.core.config import get_settings
@@ -47,12 +51,14 @@ def _persist_discovered_job(db: Session, item: DiscoveredJob) -> tuple[Optional[
         content_hash=chash,
         duplicate_of_id=dup.id if dup else None,
         source_url=clean.source_url,
+        direct_application_url=clean.source_url,
         company=clean.company,
         title=clean.title,
         description=clean.description,
         employment_type=clean.employment_type,
         is_freelance=clean.is_freelance,
         category=clean.category,
+        opportunity_status="AUTHENTICITY_CHECK_PENDING",
         remote_status="unknown",
         location_raw=clean.location_raw,
         salary_min=clean.salary_min,
@@ -82,16 +88,34 @@ def _persist_discovered_job(db: Session, item: DiscoveredJob) -> tuple[Optional[
             level="WARNING",
             metadata={"job_id": job.id},
         )
-    if not match.hard_rejected and match.category == "excellent" and not clean.is_sample:
-        create_notification(
-            db,
-            title=f"High-Match Remote Opportunity ({match.overall_score}%)",
-            message=f"{job.title} at {job.company} ({job.location_raw}) matched your profile.",
-            category="high_match",
-            severity="success",
-            link="/matching",
-            also_email=True,
-        )
+    if not clean.is_sample:
+        rec_resume = db.query(Resume).filter(Resume.id == match.best_resume_id).first() if match.best_resume_id else None
+        if job.opportunity_status == "SUSPICIOUS":
+            notify_issue(
+                db,
+                title=f"Suspicious Listing Flagged: {job.title} @ {job.company}",
+                details=f"Authenticity score: {match.authenticity_score}%. Red flags: {job.failure_reason}\nURL: {job.source_url}",
+                category="suspicious_listing",
+                link="/jobs",
+            )
+        elif match.category == "excellent" and job.opportunity_status in {
+            "MANUAL_APPLICATION_REQUIRED", "UNSUPPORTED_APPLICATION", "CAPTCHA_BLOCKED", "LOGIN_REQUIRED"
+        }:
+            notify_manual_application_required(
+                db, job, match, rec_resume,
+                why_not_auto=job.failure_reason or f"Platform '{job.platform}' requires manual submission.",
+                exact_action=job.manual_action_required or "Open the direct application URL and submit your recommended resume.",
+            )
+        elif match.category == "excellent":
+            create_notification(
+                db,
+                title=f"Excellent-Match Remote Opportunity ({match.overall_score}% | Auth {match.authenticity_score}%)",
+                message=f"{job.title} at {job.company} ({job.location_raw})\nApply Link: {job.direct_application_url or job.source_url}\nNote: Match score is resume-to-JD fit, not hiring probability.",
+                category="high_match",
+                severity="success",
+                link="/matching",
+                also_email=True,
+            )
     return job, True, dup is not None
 
 

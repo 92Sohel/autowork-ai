@@ -188,6 +188,7 @@ class Job(Base):
     duplicate_of_id: Mapped[Optional[int]] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), nullable=True)
 
     source_url: Mapped[str] = mapped_column(String(1024), default="")
+    direct_application_url: Mapped[str] = mapped_column(String(1024), default="")
     company: Mapped[str] = mapped_column(String(255), index=True, default="Unknown")
     title: Mapped[str] = mapped_column(String(300), index=True, nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
@@ -196,6 +197,9 @@ class Job(Base):
     is_freelance: Mapped[bool] = mapped_column(Boolean, default=False)
     category: Mapped[str] = mapped_column(String(120), default="General")
 
+    # 18-status Opportunity Preservation Lifecycle (NEVER discard a discovered job!)
+    opportunity_status: Mapped[str] = mapped_column(String(50), index=True, default="DISCOVERED")
+
     remote_status: Mapped[str] = mapped_column(String(40), index=True, default="unknown")
     # remote, hybrid, onsite, unknown
     location_raw: Mapped[str] = mapped_column(String(500), default="")
@@ -203,6 +207,13 @@ class Job(Base):
     eligibility_tier: Mapped[str] = mapped_column(String(40), default="unknown")
     # worldwide, india, apac, restricted_other, unknown
     eligibility_reason: Mapped[str] = mapped_column(Text, default="")
+    eligibility_flagged_for_review: Mapped[bool] = mapped_column(Boolean, default=False)
+    countries_eligible: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    geographic_restrictions: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    timezone_requirements: Mapped[str] = mapped_column(String(255), default="")
+    work_auth_requirements: Mapped[str] = mapped_column(String(255), default="")
+    manual_action_required: Mapped[str] = mapped_column(Text, default="")
+    failure_reason: Mapped[str] = mapped_column(Text, default="")
 
     salary_min: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     salary_max: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -217,6 +228,7 @@ class Job(Base):
 
     posted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    deadline_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     is_expired: Mapped[bool] = mapped_column(Boolean, default=False)
     is_sample: Mapped[bool] = mapped_column(Boolean, index=True, default=False)
     injection_warning: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -241,6 +253,12 @@ class JobMatch(Base):
     overall_score: Mapped[float] = mapped_column(Float, index=True, default=0.0)
     category: Mapped[str] = mapped_column(String(30), index=True, default="reject")
     # excellent, strong, manual_review, reject
+    # Independent Authenticity Score (NEVER conflated with Match Score)
+    authenticity_score: Mapped[float] = mapped_column(Float, index=True, default=50.0)
+    authenticity_status: Mapped[str] = mapped_column(String(50), default="AUTHENTICITY_CHECK_PENDING")
+    # VERIFIED, ADDITIONAL_VERIFICATION_REQUIRED, SUSPICIOUS
+    authenticity_breakdown: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    authenticity_reasons: Mapped[list[Any]] = mapped_column(JSON, default=list)
     hard_rejected: Mapped[bool] = mapped_column(Boolean, index=True, default=False)
     rejection_reasons: Mapped[list[Any]] = mapped_column(JSON, default=list)
     score_breakdown: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)

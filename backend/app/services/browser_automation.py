@@ -26,6 +26,11 @@ _PAYMENT_RE = re.compile(
     r"(buy connects|purchase credits|upgrade membership|checkout|card number|pay \$\d+)",
     re.IGNORECASE,
 )
+_LOGIN_RE = re.compile(
+    r"(sign\s+in\s+to\s+apply|log\s*in\s+to\s+continue|create\s+an\s+account\s+to\s+apply|"
+    r"enter\s+your\s+password|authentication\s+required|session\s+expired)",
+    re.IGNORECASE,
+)
 
 
 def _match_field_value(label_text: str, profile_map: dict[str, str]) -> Optional[str]:
@@ -157,9 +162,13 @@ async def run_application_automation(
             body_text = await page.inner_text("body")
             html_text = await page.content()
 
-            # Safety Gate 1: CAPTCHA / anti-bot check
-            if _CAPTCHA_RE.search(body_text) or _CAPTCHA_RE.search(html_text):
-                blocked_reasons.append("CAPTCHA or bot verification detected — paused for human completion.")
+            # Safety Gate 1: CAPTCHA / anti-bot check (NEVER bypass!)
+            has_captcha = bool(_CAPTCHA_RE.search(body_text) or _CAPTCHA_RE.search(html_text))
+            has_login = bool(_LOGIN_RE.search(body_text)) or bool(await page.query_selector('input[type="password"]'))
+            if has_captcha:
+                blocked_reasons.append("CAPTCHA or bot verification detected — paused for manual completion.")
+            if has_login:
+                blocked_reasons.append("Login / authentication required — sign in and apply manually.")
 
             # Safety Gate 2: Paid credits / payment check
             if _PAYMENT_RE.search(body_text) and not (cfg and cfg.allow_paid_credits):
@@ -172,14 +181,27 @@ async def run_application_automation(
             if blocked_reasons:
                 await page.screenshot(path=str(screenshot_path), full_page=True)
                 await browser.close()
+                if has_captcha:
+                    job.opportunity_status = "CAPTCHA_BLOCKED"
+                    job.manual_action_required = "Open the direct application URL in your browser, solve the CAPTCHA, upload your recommended resume, and submit."
+                elif has_login:
+                    job.opportunity_status = "LOGIN_REQUIRED"
+                    job.manual_action_required = "Log into your account on the employer portal and complete the application manually."
+                else:
+                    job.opportunity_status = "MANUAL_APPLICATION_REQUIRED"
+                    job.manual_action_required = "Review the paused safety gate (legal declaration / paid credits) and submit manually if approved."
+                job.failure_reason = " | ".join(blocked_reasons)
+                job.direct_application_url = job.direct_application_url or target_url
                 application.status = "awaiting_approval"
-                application.blocked_reason = " | ".join(blocked_reasons)
+                application.blocked_reason = job.failure_reason
                 application.screenshot_path = str(screenshot_path)
                 db.commit()
                 return {
                     "ok": False,
                     "status": application.status,
+                    "opportunity_status": job.opportunity_status,
                     "blocked_reasons": blocked_reasons,
+                    "manual_action_required": job.manual_action_required,
                     "screenshot_path": str(screenshot_path),
                 }
 
@@ -263,6 +285,9 @@ async def run_application_automation(
             application.external_reference = external_ref
             application.applied_at = datetime.now(timezone.utc)
             application.blocked_reason = ""
+            job.opportunity_status = "SUCCESSFULLY_SUBMITTED"
+            job.failure_reason = ""
+            job.manual_action_required = ""
         else:
             application.status = "awaiting_approval"
             application.verified_submission = False
@@ -270,10 +295,13 @@ async def run_application_automation(
                 "Form prepared and saved for review. Auto-submission skipped "
                 "(requires AUTONOMOUS mode + verified confirmation)."
             )
+            job.opportunity_status = "RESUME_READY" if filled_fields else "UNSUPPORTED_APPLICATION"
+            job.manual_action_required = "Review the prepared form snapshot and submit manually using the direct application link."
         db.commit()
         return {
             "ok": True,
             "status": application.status,
+            "opportunity_status": job.opportunity_status,
             "submitted": submitted,
             "filled_count": len(filled_fields),
             "unmatched_fields": unmatched_fields,
@@ -284,5 +312,8 @@ async def run_application_automation(
         logger.warning("Playwright automation error for application #%s: %s", application.id, exc)
         application.status = "application_failed"
         application.blocked_reason = str(exc)
+        job.opportunity_status = "APPLICATION_FAILED"
+        job.failure_reason = str(exc)[:500]
+        job.manual_action_required = "Open the direct application URL and submit manually; automation encountered an error."
         db.commit()
-        return {"ok": False, "status": application.status, "reason": str(exc)}
+        return {"ok": False, "status": application.status, "opportunity_status": job.opportunity_status, "reason": str(exc)}

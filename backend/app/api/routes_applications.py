@@ -25,6 +25,7 @@ from app.services.notification_service import (
     create_notification,
     notify_application_submitted,
     notify_issue,
+    notify_manual_application_required,
 )
 
 router = APIRouter(prefix="/api", tags=["Applications & Documents"])
@@ -186,6 +187,11 @@ def update_application(
         new_status = updates["status"]
         apply_url = a.job.source_url if (a.job and a.job.source_url) else _CATALOG_URLS.get(a.job.platform if a.job else "", "")
         if new_status == "submitted":
+            if a.job:
+                a.job.opportunity_status = "SUCCESSFULLY_SUBMITTED"
+                a.job.failure_reason = ""
+                a.job.manual_action_required = ""
+                db.commit()
             notify_application_submitted(
                 db,
                 job_title=a.job.title if a.job else "Unknown role",
@@ -296,22 +302,16 @@ async def automate_application_form(
         )
     elif res.get("status") == "awaiting_approval":
         reason_text = " | ".join(res.get("blocked_reasons") or []) or res.get("reason") or "Prepared and awaiting your review."
-        create_notification(
-            db,
-            title=f"Application Paused / Needs Approval: {a.job.title}",
-            message=f"{a.job.company} ({a.job.platform}): {reason_text}\nJob Link: {apply_url}",
-            category="approval_needed",
-            severity="warning",
-            link="/tracker",
-            also_email=True,
+        notify_manual_application_required(
+            db, a.job, a.job.match, a.resume,
+            why_not_auto=reason_text,
+            exact_action=res.get("manual_action_required") or "Open the direct application URL and submit manually.",
         )
     elif res.get("status") == "application_failed" or not res.get("ok"):
         err_text = res.get("reason") or " | ".join(res.get("blocked_reasons") or []) or "Unknown Playwright error."
-        notify_issue(
-            db,
-            title=f"Application Automation Failed: {a.job.title}",
-            details=f"{a.job.company} ({a.job.platform}) failed: {err_text}\nManual Apply Link: {apply_url}",
-            category="application_failed",
-            link="/tracker",
+        notify_manual_application_required(
+            db, a.job, a.job.match, a.resume,
+            why_not_auto=f"Automation failed: {err_text}",
+            exact_action="Open the direct application URL and submit manually using the attached recommended resume.",
         )
     return res
