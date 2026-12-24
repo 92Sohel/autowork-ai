@@ -56,7 +56,7 @@ Last updated: 2026-12-23
 - Platforms requiring authentication, CAPTCHAs, paid credits, or private partner APIs (LinkedIn, Indeed, Wellfound, Upwork, Fiverr, Outlier, DataAnnotation, etc.) are intentionally kept `manual_only` to honor Terms of Service and security restrictions.
 
 ## Tested Integrations
-- `backend/tests/test_autowork_e2e.py` — **13 / 13 PASSED** (5.48s) covering:
+- `backend/tests/test_autowork_e2e.py` — **14 / 14 PASSED** (5.43s) covering:
   - Health check, JWT login, invalid password rejection, protected endpoint 401 guard, dashboard `/` delivery.
   - Upload validation (`.exe` rejected, fake `.pdf` magic-bytes rejected, path traversal sanitized) and prompt-injection detection.
   - Deterministic remote-only & India eligibility (`India`, `Worldwide`, `APAC` accepted; `hybrid`, `onsite`, `US-only` hard-rejected).
@@ -70,6 +70,7 @@ Last updated: 2026-12-23
   - Application submission confirmation receipts, failure/issue notifications (`application_failed`, `ollama_error`, `discovery_error`, `server_error`, `approval_needed`), encrypted SMTP password storage, and `POST /api/notifications/test-email`.
   - Opportunity Preservation & Hybrid Autonomous Architecture: all **18 lifecycle statuses**, independent **Authenticity Score** (`VERIFIED` / `ADDITIONAL_VERIFICATION_REQUIRED` / `SUSPICIOUS`) separate from Match Score, global eligibility/timezone/work-auth extraction without discarding jobs, `DUPLICATE_REFERENCE` preservation, rich 12-field manual alerts with resume attachment support, and 9-section **Daily Gmail Digest**.
   - Hybrid Autonomous Execution Engine (`autonomous_engine.py`): chained into scheduler after every `discover_jobs` cycle, on-demand `POST /api/automation/run-autonomous-now`, `manual_alert_min_score` (default `50%`) sending deduplicated 12-field alerts + attached resume for manual-only platforms (LinkedIn, Indeed, Wellfound, Upwork, Fiverr, Outlier, DataAnnotation, Naukri, etc.), autonomous Playwright submission on verified open forms respecting daily caps and all safety gates.
+  - Legitimate read-only **Gmail IMAP Job-Alert Reader** (`email_alert_ingestion.py`): parses official job-alert emails from LinkedIn, Indeed, Wellfound, Naukri, Foundit, Glassdoor, Upwork, Freelancer, Internshala, Instahyre, Cutshort, Hirist, Outlier, DataAnnotation, OneForma, CrowdGen, TELUS Digital, and uTest; chained into scheduled discovery + on-demand `POST /api/notifications/ingest-job-alerts`.
 - Live external API/RSS discovery and headless Chromium Playwright execution were not executed inside the offline sandbox; run them directly on a networked host or Docker container (see README).
 
 ## Known Limitations

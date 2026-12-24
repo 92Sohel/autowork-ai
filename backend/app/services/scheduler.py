@@ -14,6 +14,7 @@ from app.core.logging import log_activity, logger
 from app.models.models import AutomationSettings, AutomationTask
 from app.services.autonomous_engine import run_hybrid_autonomous_cycle
 from app.services.discovery.service import run_discovery_cycle
+from app.services.email_alert_ingestion import ingest_job_alerts_from_imap
 from app.services.matching_engine import rematch_all_jobs
 from app.services.notification_service import create_notification, send_daily_digest
 
@@ -81,11 +82,24 @@ async def process_due_tasks() -> int:
                         query=task.payload.get("query", ""),
                         limit_per_platform=task.payload.get("limit", 15),
                     )
+                    # Also pull official LinkedIn/Indeed/Naukri/Upwork/etc. job-alert emails if Gmail App Password is saved
+                    if cfg and cfg.smtp_password_encrypted and not cfg.emergency_stop:
+                        imap_res = ingest_job_alerts_from_imap(db, days_back=3, max_emails=30)
+                        res["gmail_job_alerts"] = imap_res
                     # Automatically chain the Hybrid Autonomous Engine after every discovery cycle!
                     if res.get("ok") and not (cfg and cfg.emergency_stop):
                         auto_res = await run_hybrid_autonomous_cycle(db, limit=30)
                         res["autonomous_cycle"] = auto_res
                     task.result = res
+                elif task.task_type == "ingest_email_alerts":
+                    imap_res = ingest_job_alerts_from_imap(
+                        db,
+                        days_back=int(task.payload.get("days_back", 7)),
+                        max_emails=int(task.payload.get("max_emails", 40)),
+                    )
+                    if imap_res.get("ok") and imap_res.get("new_jobs", 0) > 0:
+                        imap_res["autonomous_cycle"] = await run_hybrid_autonomous_cycle(db, limit=30)
+                    task.result = imap_res
                 elif task.task_type == "autonomous_cycle":
                     task.result = await run_hybrid_autonomous_cycle(
                         db,

@@ -508,3 +508,50 @@ def test_hybrid_autonomous_manual_platform_alerts_above_50(client: TestClient, a
     # Clean up test jobs
     client.delete(f"/api/jobs/{li['id']}", headers=auth_headers)
     client.delete(f"/api/jobs/{uw['id']}", headers=auth_headers)
+
+
+def test_gmail_imap_job_alert_parser_and_endpoint(client: TestClient, auth_headers: dict):
+    from app.services.email_alert_ingestion import parse_job_alert_email
+
+    # LinkedIn HTML alert email extraction
+    li_jobs = parse_job_alert_email(
+        sender="LinkedIn Job Alerts <jobalerts-noreply@linkedin.com>",
+        subject="5 new jobs for Python AI Engineer",
+        html_body="""
+        <div>
+          <a href="https://www.linkedin.com/jobs/view/987654321/">Senior Python &amp; RAG Engineer</a>
+          <p>Remote - Worldwide at NovaAI Labs · Python, FastAPI, LangGraph, Docker</p>
+          <a href="https://www.linkedin.com/comm/preferences/unsubscribe">Unsubscribe</a>
+        </div>
+        """,
+    )
+    assert len(li_jobs) == 1
+    assert li_jobs[0].platform == "linkedin"
+    assert "Senior Python" in li_jobs[0].title
+    assert "987654321" in li_jobs[0].source_url
+    assert "Python" in li_jobs[0].skills_required
+
+    # Upwork HTML alert email extraction
+    uw_jobs = parse_job_alert_email(
+        sender="Upwork Alerts <notifications@upwork.com>",
+        subject="New freelance jobs matching Ollama",
+        html_body='<a href="https://www.upwork.com/jobs/~01abcdef123456">Build Ollama FastAPI Agent</a>',
+    )
+    assert len(uw_jobs) == 1
+    assert uw_jobs[0].platform == "upwork"
+    assert uw_jobs[0].is_freelance is True
+
+    # Naukri HTML alert email extraction
+    nk_jobs = parse_job_alert_email(
+        sender="Naukri Job Alerts <jobalerts@naukri.com>",
+        subject="New KYC/AML Remote jobs",
+        html_body='<a href="https://www.naukri.com/job-listings-kyc-aml-analyst-12345">Remote KYC/AML Analyst</a>',
+    )
+    assert len(nk_jobs) == 1
+    assert nk_jobs[0].platform == "naukri"
+
+    # Endpoint reports honest error when Gmail App Password is not saved
+    resp = client.post("/api/notifications/ingest-job-alerts", headers=auth_headers)
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is False
+    assert "App Password" in resp.json()["error"]

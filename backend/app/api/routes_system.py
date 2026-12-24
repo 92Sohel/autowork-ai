@@ -44,6 +44,7 @@ from app.schemas.schemas import (
 from app.services.authenticity import OPPORTUNITY_STATUSES
 from app.services.autonomous_engine import run_hybrid_autonomous_cycle
 from app.services.discovery.registry import STARTER_SHORTLIST_SLUGS
+from app.services.email_alert_ingestion import ingest_job_alerts_from_imap
 from app.services.matching_engine import rematch_all_jobs
 from app.services.notification_service import (
     build_daily_digest,
@@ -492,6 +493,20 @@ def preview_daily_digest(hours: int = Query(24, ge=1, le=720), db: Session = Dep
 @router.post("/notifications/send-digest")
 def send_digest_now(hours: int = Query(24, ge=1, le=720), db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     return send_daily_digest(db, hours=hours, force=True)
+
+
+@router.post("/notifications/ingest-job-alerts")
+async def ingest_gmail_job_alerts_now(
+    days_back: int = Query(7, ge=1, le=30),
+    max_emails: int = Query(40, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    """Read official LinkedIn/Indeed/Wellfound/Naukri/Upwork/etc. job-alert emails from Gmail via IMAP."""
+    res = ingest_job_alerts_from_imap(db, days_back=days_back, max_emails=max_emails)
+    if res.get("ok") and res.get("new_jobs", 0) > 0:
+        res["autonomous_cycle"] = await run_hybrid_autonomous_cycle(db, limit=30)
+    return res
 
 
 # --- Cloud Server Status & Tasks ---

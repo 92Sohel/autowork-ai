@@ -229,7 +229,12 @@ async function renderOverview(el, ov) {
     ? `<div class="alert alert-warn">Workspace includes <b>${m.sample_opportunities} clearly labeled FICTIONAL SAMPLE</b> mock listing(s) for safe end-to-end testing. Real live jobs discovered via API/RSS never carry the sample tag.</div>`
     : "";
 
+  const setupBanner = (m.total_resumes === 0 || m.total_opportunities === 0)
+    ? `<div class="alert alert-warn"><b>Why nothing has been applied yet:</b> You currently have <b>${m.total_resumes} resume(s)</b> and <b>${m.total_opportunities} job(s)</b> in the database. Upload your resume(s) first, save your Gmail App Password in <b>Notifications</b>, then click <b>Run Live Remote Discovery Now</b> → <b>Run Autonomous Cycle Now</b>.</div>`
+    : "";
+
   el.innerHTML = `
+    ${setupBanner}
     ${ollamaWarning}
     ${sampleBanner}
     <div class="grid grid-4">
@@ -1241,9 +1246,11 @@ async function renderNotifications(el) {
         <div class="row mt-12">
           <button type="submit" class="btn btn-primary">Save Email Settings</button>
           <button type="button" id="smtp-test-btn" class="btn btn-success">Send Test Email</button>
+          <button type="button" id="imap-sync-btn" class="btn btn-primary">Import Job Alerts From Gmail Now</button>
           <button type="button" id="digest-preview-btn" class="btn">Preview Daily Digest</button>
           <button type="button" id="digest-send-btn" class="btn btn-warning">Send Daily Digest Email Now</button>
         </div>
+        <p class="muted mt-12" style="font-size:12px"><b>Auto-Import Official Job Alerts:</b> Turn on free Job Alerts inside LinkedIn, Indeed, Wellfound, Naukri, Upwork, Freelancer, Glassdoor, Internshala, Instahyre, Cutshort, Outlier, DataAnnotation, etc. AutoWork AI reads those emails via read-only Gmail IMAP (same App Password), matches every job against all your resumes, and emails you a 12-field alert + attached resume for every match <b>&gt; 50%</b>.</p>
       </form>
       <div id="smtp-test-out" class="mt-12"></div>
     </div>
@@ -1284,6 +1291,17 @@ async function renderNotifications(el) {
       $("#smtp-test-out").innerHTML = res.ok
         ? `<div class="alert alert-ok">Test email delivered successfully! Check your inbox.</div>`
         : `<div class="alert alert-error">Failed to send test email: ${esc(res.error)}</div>`;
+    } catch (err) {
+      $("#smtp-test-out").innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+    }
+  });
+  $("#imap-sync-btn").addEventListener("click", async () => {
+    $("#smtp-test-out").innerHTML = `<p class="muted">Reading recent job-alert emails from Gmail (read-only IMAP)…</p>`;
+    try {
+      const res = await api("/api/notifications/ingest-job-alerts", { method: "POST" });
+      $("#smtp-test-out").innerHTML = res.ok
+        ? `<div class="alert alert-ok">Scanned <b>${res.emails_scanned}</b> email(s) · Matched <b>${res.alert_emails_matched}</b> job-alert email(s) · Found <b>${res.new_jobs}</b> new job(s) (${res.duplicates} duplicate(s)).</div>`
+        : `<div class="alert alert-error">IMAP sync failed: ${esc(res.error)}</div>`;
     } catch (err) {
       $("#smtp-test-out").innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
     }
