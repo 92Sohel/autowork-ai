@@ -57,6 +57,7 @@ class OllamaService:
         self.num_ctx = num_ctx
         self.timeout_seconds = timeout_seconds
         self.api_key = (api_key or "").strip()
+        self._router: Any = None
 
     def _headers(self) -> dict[str, str]:
         if self.api_key:
@@ -70,10 +71,11 @@ class OllamaService:
     @classmethod
     def from_db(cls, db: Session) -> "OllamaService":
         from app.core.config import get_settings
+        from app.services.llm_providers import MultiProviderLLMRouter
         s = get_settings()
         cfg = db.query(AutomationSettings).filter(AutomationSettings.id == 1).first()
         if not cfg:
-            return cls(
+            svc = cls(
                 s.OLLAMA_BASE_URL,
                 s.OLLAMA_MODEL,
                 s.OLLAMA_TEMPERATURE,
@@ -81,15 +83,18 @@ class OllamaService:
                 s.OLLAMA_TIMEOUT_SECONDS,
                 s.OLLAMA_API_KEY,
             )
-        api_key = decrypt_secret(cfg.ollama_api_key_encrypted or "") or s.OLLAMA_API_KEY
-        return cls(
-            base_url=cfg.ollama_base_url,
-            model=cfg.ollama_model,
-            temperature=cfg.ollama_temperature,
-            num_ctx=cfg.ollama_num_ctx,
-            timeout_seconds=cfg.ollama_timeout_seconds,
-            api_key=api_key,
-        )
+        else:
+            api_key = decrypt_secret(cfg.ollama_api_key_encrypted or "") or s.OLLAMA_API_KEY
+            svc = cls(
+                base_url=cfg.ollama_base_url,
+                model=cfg.ollama_model,
+                temperature=cfg.ollama_temperature,
+                num_ctx=cfg.ollama_num_ctx,
+                timeout_seconds=cfg.ollama_timeout_seconds,
+                api_key=api_key,
+            )
+        svc._router = MultiProviderLLMRouter.from_db(db)
+        return svc
 
     async def check_health(self) -> dict[str, Any]:
         """Probe Ollama server, list installed models, and check configured model availability."""
@@ -173,6 +178,16 @@ class OllamaService:
         json_mode: bool = False,
         temperature: Optional[float] = None,
     ) -> str:
+        # Delegate to MultiProviderLLMRouter whenever configured so Gemini/Groq/OpenRouter/etc. + auto-fallback work everywhere!
+        if self._router is not None:
+            try:
+                out = await self._router.chat(system_prompt, user_prompt, json_mode=json_mode, temperature=temperature)
+                if self._router.last_used_model:
+                    self.model = f"{self._router.last_used_provider}:{self._router.last_used_model}"
+                return out
+            except Exception as exc:
+                logger.warning("Multi-provider AI chat failed: %s", exc)
+                raise OllamaUnavailableError(str(exc)) from exc
         if not self.model:
             raise OllamaUnavailableError("No Ollama model is selected. Configure a model in Ollama Configuration.")
         payload: dict[str, Any] = {

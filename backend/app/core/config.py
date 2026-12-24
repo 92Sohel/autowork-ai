@@ -42,6 +42,16 @@ class Settings(BaseSettings):
     OLLAMA_NUM_CTX: int = 8192
     OLLAMA_TIMEOUT_SECONDS: int = 120
 
+    # Optional Free-Tier Cloud AI Provider Keys (can also be saved encrypted via dashboard UI)
+    GEMINI_API_KEY: str = ""
+    GROQ_API_KEY: str = ""
+    OPENROUTER_API_KEY: str = ""
+    MISTRAL_API_KEY: str = ""
+    CEREBRAS_API_KEY: str = ""
+    GITHUB_MODELS_TOKEN: str = ""
+    SAMBANOVA_API_KEY: str = ""
+    NVIDIA_API_KEY: str = ""
+
     UPLOAD_DIR: str = str(BASE_DIR / "data" / "uploads")
     MAX_UPLOAD_SIZE_MB: int = 15
 

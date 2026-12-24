@@ -45,6 +45,12 @@ from app.services.authenticity import OPPORTUNITY_STATUSES
 from app.services.autonomous_engine import run_hybrid_autonomous_cycle
 from app.services.discovery.registry import STARTER_SHORTLIST_SLUGS
 from app.services.email_alert_ingestion import ingest_job_alerts_from_imap
+from app.services.llm_providers import (
+    PROVIDER_MAP,
+    MultiProviderLLMRouter,
+    load_provider_keys,
+    save_provider_keys,
+)
 from app.services.matching_engine import rematch_all_jobs
 from app.services.notification_service import (
     build_daily_digest,
@@ -123,6 +129,7 @@ async def get_overview(db: Session = Depends(get_db), _: User = Depends(get_curr
         },
         "platforms": plat_counts,
         "lifecycle_counts": {st: db.query(Job).filter(Job.opportunity_status == st).count() for st in OPPORTUNITY_STATUSES},
+        "ai_router": MultiProviderLLMRouter.from_db(db).serialize_providers(),
         "ollama": ollama_health,
         "automation": {
             "global_mode": cfg.global_mode if cfg else "preparation",
@@ -289,6 +296,8 @@ async def update_ollama_config(body: OllamaConfigUpdate, db: Session = Depends(g
 @router.post("/ollama/test")
 async def test_ollama(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     svc = OllamaService.from_db(db)
+    # Bypass router so this button specifically tests the Ollama server endpoint
+    svc._router = None
     res = await svc.test_generation()
     if not res.get("ok"):
         notify_issue(
@@ -299,6 +308,73 @@ async def test_ollama(db: Session = Depends(get_db), _: User = Depends(get_curre
             link="/ollama",
         )
     return res
+
+
+# --- Multi-Provider Free-Tier AI Router (Gemini, Groq, OpenRouter, Mistral, Cerebras, GitHub Models, SambaNova, NVIDIA, Custom, Ollama) ---
+@router.get("/ai/providers")
+def get_ai_providers(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    return MultiProviderLLMRouter.from_db(db).serialize_providers()
+
+
+@router.put("/ai/providers")
+def update_ai_providers(payload: dict[str, Any], db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    cfg = db.query(AutomationSettings).filter(AutomationSettings.id == 1).first()
+    if not cfg:
+        raise HTTPException(status_code=500, detail="Settings not initialized.")
+
+    if "primary_provider" in payload:
+        pid = str(payload["primary_provider"]).strip()
+        if pid not in PROVIDER_MAP:
+            raise HTTPException(status_code=400, detail=f"Unknown provider '{pid}'.")
+        cfg.ai_primary_provider = pid
+
+    if "auto_fallback" in payload:
+        cfg.ai_auto_fallback = bool(payload["auto_fallback"])
+
+    configs = dict(cfg.ai_provider_configs or {})
+    keys = load_provider_keys(cfg.ai_provider_keys_encrypted or "")
+
+    # Update single provider or batch dict
+    updates = payload.get("providers") or {}
+    if isinstance(updates, dict):
+        for pid, pdata in updates.items():
+            if pid not in PROVIDER_MAP or not isinstance(pdata, dict):
+                continue
+            cur = dict(configs.get(pid) or {})
+            if "model" in pdata:
+                cur["model"] = str(pdata["model"] or "").strip()
+            if "base_url" in pdata:
+                cur["base_url"] = str(pdata["base_url"] or "").strip()
+            if "enabled" in pdata:
+                cur["enabled"] = bool(pdata["enabled"])
+            configs[pid] = cur
+
+            if pdata.get("clear_key"):
+                keys.pop(pid, None)
+                if pid == "ollama":
+                    cfg.ollama_api_key_encrypted = ""
+            elif pdata.get("api_key") and str(pdata["api_key"]).strip():
+                keys[pid] = str(pdata["api_key"]).strip()
+                if pid == "ollama":
+                    cfg.ollama_api_key_encrypted = encrypt_secret(keys[pid])
+
+            if pid == "ollama":
+                if "model" in pdata and str(pdata["model"]).strip():
+                    cfg.ollama_model = str(pdata["model"]).strip()
+                if "base_url" in pdata and str(pdata["base_url"]).strip():
+                    cfg.ollama_base_url = str(pdata["base_url"]).strip().rstrip("/")
+
+    cfg.ai_provider_configs = configs
+    cfg.ai_provider_keys_encrypted = save_provider_keys(keys)
+    db.commit()
+    log_activity(db, "ai_router", "providers_updated", f"Primary AI provider='{cfg.ai_primary_provider}', auto_fallback={cfg.ai_auto_fallback}.")
+    return MultiProviderLLMRouter.from_db(db).serialize_providers()
+
+
+@router.post("/ai/providers/{provider_id}/test")
+async def test_ai_provider(provider_id: str, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    router_svc = MultiProviderLLMRouter.from_db(db)
+    return await router_svc.test_provider(provider_id)
 
 
 # --- Automation Settings & Emergency STOP ---

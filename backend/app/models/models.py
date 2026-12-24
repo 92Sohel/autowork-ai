@@ -348,6 +348,12 @@ class AutomationSettings(Base):
     ollama_num_ctx: Mapped[int] = mapped_column(Integer, default=8192)
     ollama_timeout_seconds: Mapped[int] = mapped_column(Integer, default=120)
 
+    # Multi-Provider Free-Tier AI Router (Gemini, Groq, OpenRouter, Mistral, Cerebras, GitHub, SambaNova, NVIDIA, Custom, Ollama)
+    ai_primary_provider: Mapped[str] = mapped_column(String(60), default="gemini")
+    ai_auto_fallback: Mapped[bool] = mapped_column(Boolean, default=True)
+    ai_provider_configs: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    ai_provider_keys_encrypted: Mapped[str] = mapped_column(Text, default="")
+
     smtp_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     smtp_host: Mapped[str] = mapped_column(String(255), default="")
     smtp_port: Mapped[int] = mapped_column(Integer, default=587)

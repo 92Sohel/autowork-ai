@@ -20,7 +20,7 @@ const PAGE_META = {
   tracker: ["Application Tracker", "Verified status tracking, duplicate prevention & Playwright review"],
   generator: ["Cover Letter & Proposal Generator", "Grounded, resume-isolated documents powered by Ollama"],
   platforms: ["Website Integrations", "Honest status for all 50+ job, remote, freelance & AI task platforms"],
-  ollama: ["Ollama Configuration", "Primary LLM brain — local dev or always-on cloud endpoint"],
+  ollama: ["AI Providers & Models", "Google Gemini + 8 free-tier APIs + Ollama with automatic fallback"],
   automation: ["Automation Settings", "Autonomy modes, scoring weights, thresholds, schedule & guardrails"],
   logs: ["Activity Logs", "Auditable operational, security & automation events"],
   notifications: ["Notifications", "Alerts for high matches, approvals, failures & Ollama connectivity"],
@@ -100,15 +100,19 @@ function statusBadge(st) {
 function updateTopbarChips(overview) {
   if (!overview) return;
   const oChip = $("#ollama-chip");
-  if (overview.ollama.connected && overview.ollama.model_available) {
+  const router = overview.ai_router;
+  if (router && router.active_fallback_chain && router.active_fallback_chain.length > 0) {
     oChip.className = "status-chip chip-ok";
-    oChip.textContent = `Ollama: ${overview.ollama.configured_model || "Connected"}`;
+    oChip.textContent = `AI: ${router.primary_provider.toUpperCase()} (+${Math.max(0, router.active_fallback_chain.length - 1)} fallback)`;
+  } else if (overview.ollama.connected && overview.ollama.model_available) {
+    oChip.className = "status-chip chip-ok";
+    oChip.textContent = `AI: Ollama (${overview.ollama.configured_model || "Connected"})`;
   } else if (overview.ollama.connected) {
     oChip.className = "status-chip chip-warn";
-    oChip.textContent = `Ollama: Select Model`;
+    oChip.textContent = `AI: Select Model`;
   } else {
     oChip.className = "status-chip chip-danger";
-    oChip.textContent = `Ollama: Disconnected`;
+    oChip.textContent = `AI: Configure Provider`;
   }
   state.mode = overview.automation.global_mode;
   state.emergencyStop = overview.automation.emergency_stop;
@@ -1048,26 +1052,76 @@ async function renderPlatforms(el) {
 }
 window.togglePlatform = async (slug, enabled) => { await api(`/api/platforms/${slug}`, { method: "PATCH", body: { enabled } }); toast(`${slug} ${enabled ? "enabled" : "disabled"}.`); };
 
-// ==================== 10. OLLAMA CONFIGURATION ====================
+// ==================== 10. AI PROVIDERS & FREE-TIER MODELS (GEMINI + GROQ + OPENROUTER + MORE + OLLAMA) ====================
 async function renderOllama(el) {
-  const data = await api("/api/ollama/status");
+  const [ai, data] = await Promise.all([api("/api/ai/providers"), api("/api/ollama/status")]);
   const c = data.config;
   const h = data.health;
+
   el.innerHTML = `
+    <div class="card mb-12">
+      <div class="card-header">
+        <h3>Multi-Provider AI Router (Auto-Fallback Across Free-Tier APIs)</h3>
+        <span class="badge badge-success">${(ai.active_fallback_chain || []).length} Ready</span>
+      </div>
+      <p class="muted mb-12">Pick any strong cloud model (<b>Google Gemini</b>, <b>Groq</b>, <b>OpenRouter :free</b>, <b>Mistral</b>, <b>Cerebras</b>, <b>GitHub Models</b>, <b>SambaNova</b>, <b>NVIDIA NIM</b>, Custom, or Ollama). If one hits a rate limit or goes down, AutoWork AI automatically fails over to the next configured provider!</p>
+      <div class="row">
+        <label style="margin:0;min-width:240px">Primary Provider
+          <select id="ai-primary">
+            ${(ai.providers || []).map((p) => `<option value="${esc(p.id)}" ${p.id === ai.primary_provider ? "selected" : ""}>${esc(p.name)}${p.has_key || p.id === "ollama" ? " ✓" : " (add key below)"}</option>`).join("")}
+          </select>
+        </label>
+        <label class="checkbox-row" style="margin:18px 0 0"><input type="checkbox" id="ai-fallback" ${ai.auto_fallback ? "checked" : ""}/> Auto-Fallback Across Configured Providers</label>
+        <button id="ai-save-router" class="btn btn-primary" style="margin-top:18px">Save Routing Settings</button>
+      </div>
+      <div class="mt-12">
+        <b>Active Fallback Chain:</b>
+        <div class="tag-list mt-12">
+          ${(ai.active_fallback_chain || []).length ? ai.active_fallback_chain.map((x, i) => `<span class="badge ${i===0?"badge-success":"badge-info"}">${i+1}. ${esc(x)}</span>`).join("") : `<span class="badge badge-warning">No provider ready yet — paste a free API key below (Gemini recommended).</span>`}
+        </div>
+      </div>
+    </div>
+
+    <div class="grid grid-2 mb-12">
+      ${(ai.providers || []).filter((p) => p.id !== "ollama").map((p) => `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>${esc(p.name)} ${p.is_primary ? `<span class="badge badge-success">Primary</span>` : ""}</h3>
+              <p class="muted">${esc(p.free_tier_note)}</p>
+            </div>
+            ${p.signup_url ? `<a class="btn btn-sm btn-success" href="${esc(p.signup_url)}" target="_blank" rel="noopener noreferrer">Get Free Key ↗</a>` : ""}
+          </div>
+          <label class="checkbox-row"><input type="checkbox" id="pv-en-${esc(p.id)}" ${p.enabled ? "checked" : ""}/> Enabled in fallback chain</label>
+          <label>Model<input id="pv-model-${esc(p.id)}" list="dl-${esc(p.id)}" value="${esc(p.model)}" placeholder="Model ID"/><datalist id="dl-${esc(p.id)}">${(p.suggested_models || []).map((m) => `<option value="${esc(m)}">`).join("")}</datalist></label>
+          <label>API Base URL<input id="pv-url-${esc(p.id)}" value="${esc(p.base_url)}" placeholder="https://.../v1"/></label>
+          <label>API Key ${p.has_key ? `<span class="badge badge-success" style="width:fit-content">Key Saved (encrypted)</span>` : `<span class="badge badge-muted" style="width:fit-content">Not set</span>`}
+            <input type="password" id="pv-key-${esc(p.id)}" placeholder="${p.has_key ? "Leave blank to keep saved key" : "Paste free API key"}" autocomplete="off"/>
+          </label>
+          <div class="row mt-12">
+            <button class="btn btn-sm btn-primary" onclick="saveProvider('${esc(p.id)}')">Save</button>
+            <button class="btn btn-sm btn-success" onclick="testProvider('${esc(p.id)}')">Test Live</button>
+            ${p.has_key ? `<button class="btn btn-sm btn-danger" onclick="clearProviderKey('${esc(p.id)}')">Clear Key</button>` : ""}
+          </div>
+          <div id="pv-out-${esc(p.id)}" class="mt-12"></div>
+        </div>
+      `).join("")}
+    </div>
+
     <div class="grid grid-2">
       <div class="card">
-        <div class="card-header"><h3>Ollama Server Settings</h3>${h.connected ? `<span class="badge badge-success">Connected</span>` : `<span class="badge badge-danger">Disconnected</span>`}</div>
+        <div class="card-header"><h3>Ollama (Local / Cloud Backup)</h3>${h.connected ? `<span class="badge badge-success">Connected</span>` : `<span class="badge badge-danger">Disconnected</span>`}</div>
         <div class="alert alert-warn" style="font-size:12px">
           <b>Using <code>:cloud</code> / <code>-cloud</code> models (e.g. <code>glm-5.3-flash:cloud</code>)?</b><br/>
-          • <b>Via local Ollama (<code>http://localhost:11434</code>):</b> run <code>ollama signin</code> and <code>ollama pull &lt;model&gt;:cloud</code>, then click <b>Run Live Generation Test</b>.<br/>
-          • <b>Via direct Ollama Cloud (<code>https://ollama.com</code>):</b> paste your Ollama API key below (stored encrypted).
+          • <b>Local (<code>http://localhost:11434</code>):</b> run <code>ollama signin</code> and <code>ollama pull &lt;model&gt;:cloud</code>.<br/>
+          • <b>Direct Cloud (<code>https://ollama.com</code>):</b> paste your Ollama API key below.
         </div>
         ${h.notice ? `<div class="alert alert-ok" style="font-size:12px">${esc(h.notice)}</div>` : ""}
         <form id="ollama-form">
-          <label>Ollama Server URL (Local dev or <code>https://ollama.com</code>)<input id="ol-url" value="${esc(c.ollama_base_url)}" required/></label>
-          <label>Model Name (choose installed or type any local or <code>:cloud</code> model)<input id="ol-model" list="ol-models" value="${esc(c.ollama_model)}" placeholder="e.g. llama3.2:latest, glm-5.3-flash:cloud, qwen2.5"/><datalist id="ol-models">${(h.models || []).map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist></label>
-          <label>Ollama API Key (optional — for direct cloud endpoints) ${c.has_api_key ? `<span class="badge badge-success" style="width:fit-content">Key Saved (encrypted)</span>` : ""}
-            <input type="password" id="ol-key" placeholder="${c.has_api_key ? "Leave blank to keep saved key, or paste a new key" : "Optional Bearer API key for https://ollama.com"}" autocomplete="off"/>
+          <label>Ollama Server URL<input id="ol-url" value="${esc(c.ollama_base_url)}" required/></label>
+          <label>Model Name<input id="ol-model" list="ol-models" value="${esc(c.ollama_model)}" placeholder="e.g. llama3.2:latest, glm-5.3-flash:cloud"/><datalist id="ol-models">${(h.models || []).map((m) => `<option value="${esc(m.name)}">`).join("")}</datalist></label>
+          <label>Ollama API Key (optional) ${c.has_api_key ? `<span class="badge badge-success" style="width:fit-content">Key Saved (encrypted)</span>` : ""}
+            <input type="password" id="ol-key" placeholder="${c.has_api_key ? "Leave blank to keep saved key" : "Optional Bearer API key"}" autocomplete="off"/>
           </label>
           ${c.has_api_key ? `<label class="checkbox-row"><input type="checkbox" id="ol-clear-key"/> Clear saved Ollama API key</label>` : ""}
           <div class="form-grid">
@@ -1076,15 +1130,15 @@ async function renderOllama(el) {
             <label>Timeout (seconds)<input type="number" id="ol-to" value="${c.ollama_timeout_seconds}"/></label>
           </div>
           <div class="row">
-            <button type="submit" class="btn btn-primary">Save &amp; Check Health</button>
-            <button type="button" id="ol-test" class="btn btn-success">Run Live Generation Test</button>
+            <button type="submit" class="btn btn-primary">Save Ollama Settings</button>
+            <button type="button" id="ol-test" class="btn btn-success">Test Ollama</button>
           </div>
         </form>
         <div id="ol-test-out" class="mt-12"></div>
       </div>
       <div class="card">
-        <div class="card-header"><h3>Installed / Available Models</h3></div>
-        ${!h.connected ? `<div class="alert alert-error">${esc(h.error)}</div><p class="muted">Ensure Ollama is running (<code>ollama serve</code>) locally or point to <code>https://ollama.com</code> (with API key) / your cloud-hosted Ollama endpoint URL for 24/7 operation.</p>` : `
+        <div class="card-header"><h3>Local Ollama Installed Models</h3></div>
+        ${!h.connected ? `<div class="alert alert-error">${esc(h.error)}</div><p class="muted">You don't need Ollama running if you configure Gemini, Groq, OpenRouter, or any free-tier cloud provider above!</p>` : `
           <div class="table-wrap"><table>
             <thead><tr><th>Model</th><th>Size</th><th>Params</th><th>Family</th><th>Use</th></tr></thead>
             <tbody>
@@ -1095,6 +1149,17 @@ async function renderOllama(el) {
       </div>
     </div>
   `;
+
+  $("#ai-save-router").addEventListener("click", async () => {
+    try {
+      await api("/api/ai/providers", {
+        method: "PUT",
+        body: { primary_provider: $("#ai-primary").value, auto_fallback: $("#ai-fallback").checked },
+      });
+      toast("AI routing & fallback settings saved!");
+      navigate("ollama");
+    } catch (err) { toast(err.message, true); }
+  });
   $("#ollama-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
@@ -1122,6 +1187,42 @@ async function renderOllama(el) {
       : `<div class="alert alert-error">${esc(res.error)}</div>`;
   });
 }
+
+window.saveProvider = async (pid) => {
+  try {
+    const pdata = {
+      enabled: $("#pv-en-" + pid).checked,
+      model: $("#pv-model-" + pid).value.trim(),
+      base_url: $("#pv-url-" + pid).value.trim(),
+    };
+    const keyVal = $("#pv-key-" + pid).value.trim();
+    if (keyVal) pdata.api_key = keyVal;
+    const providers = {};
+    providers[pid] = pdata;
+    await api("/api/ai/providers", { method: "PUT", body: { providers } });
+    toast(`Saved ${pid} settings!`);
+    navigate("ollama");
+  } catch (err) { toast(err.message, true); }
+};
+window.clearProviderKey = async (pid) => {
+  const providers = {};
+  providers[pid] = { clear_key: true };
+  await api("/api/ai/providers", { method: "PUT", body: { providers } });
+  toast(`Cleared saved key for ${pid}.`);
+  navigate("ollama");
+};
+window.testProvider = async (pid) => {
+  const out = $("#pv-out-" + pid);
+  out.innerHTML = `<p class="muted">Testing ${esc(pid)}…</p>`;
+  try {
+    const res = await api(`/api/ai/providers/${pid}/test`, { method: "POST" });
+    out.innerHTML = res.ok
+      ? `<div class="alert alert-ok">Passed in <b>${res.latency_ms}ms</b> (${esc(res.model)}): ${esc(res.response)}</div>`
+      : `<div class="alert alert-error">${esc(res.error)}</div>`;
+  } catch (err) {
+    out.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+  }
+};
 
 // ==================== 11. AUTOMATION SETTINGS ====================
 async function renderAutomation(el) {

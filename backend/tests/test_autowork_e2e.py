@@ -555,3 +555,69 @@ def test_gmail_imap_job_alert_parser_and_endpoint(client: TestClient, auth_heade
     assert resp.status_code == 200
     assert resp.json()["ok"] is False
     assert "App Password" in resp.json()["error"]
+
+
+def test_multi_provider_ai_router_encryption_and_auto_fallback(client: TestClient, auth_headers: dict, monkeypatch):
+    import asyncio
+    from app.services import llm_providers
+
+    # All 10 providers exposed cleanly
+    res = client.get("/api/ai/providers", headers=auth_headers)
+    assert res.status_code == 200
+    ids = {p["id"] for p in res.json()["providers"]}
+    assert {"gemini", "groq", "openrouter", "mistral", "cerebras", "github_models", "sambanova", "nvidia", "custom", "ollama"}.issubset(ids)
+
+    # Save encrypted Gemini & Groq keys and verify ZERO plaintext leakage
+    upd = client.put(
+        "/api/ai/providers",
+        json={
+            "primary_provider": "gemini",
+            "auto_fallback": True,
+            "providers": {
+                "gemini": {"api_key": "fake-gemini-key-xyz", "model": "gemini-2.5-flash", "enabled": True},
+                "groq": {"api_key": "fake-groq-key-abc", "model": "llama-3.3-70b-versatile", "enabled": True},
+            },
+        },
+        headers=auth_headers,
+    )
+    assert upd.status_code == 200
+    body = upd.json()
+    assert body["primary_provider"] == "gemini"
+    assert "fake-gemini-key-xyz" not in str(body)
+    assert "fake-groq-key-abc" not in str(body)
+    gem = next(p for p in body["providers"] if p["id"] == "gemini")
+    grq = next(p for p in body["providers"] if p["id"] == "groq")
+    assert gem["has_key"] and grq["has_key"]
+    assert len(body["active_fallback_chain"]) >= 2
+
+    # Mock Gemini failing with 429 rate-limit → router MUST auto-fallback cleanly to Groq!
+    async def fake_openai_call(base_url, model, api_key, *_args, **_kwargs):
+        if "googleapis" in base_url:
+            raise RuntimeError("HTTP 429: Resource exhausted")
+        if "groq.com" in base_url:
+            return '{"status": "ok", "from": "groq"}'
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(llm_providers, "call_openai_compat_chat", fake_openai_call)
+    router = llm_providers.MultiProviderLLMRouter(
+        primary_provider="gemini",
+        auto_fallback=True,
+        provider_configs={},
+        provider_keys={"gemini": "k1", "groq": "k2"},
+    )
+    out = asyncio.run(router.chat("sys", "user"))
+    assert "groq" in out
+    assert router.last_used_provider == "groq"
+
+    # Clean up test keys and reset primary back to ollama for offline honesty tests
+    client.put(
+        "/api/ai/providers",
+        json={
+            "primary_provider": "ollama",
+            "providers": {
+                "gemini": {"clear_key": True},
+                "groq": {"clear_key": True},
+            },
+        },
+        headers=auth_headers,
+    )
