@@ -137,7 +137,7 @@ async def run_hybrid_autonomous_cycle(
             else (db.query(Resume).filter(Resume.is_default.is_(True)).first() or db.query(Resume).first())
         )
         plat = plat_map.get(job.platform)
-        is_manual_platform = (plat is None) or (plat.integration_status == "manual_only") or (not plat.supports_auto_apply)
+        is_manual_platform = (plat is None) or (plat.integration_status == "manual_only")
 
         # --- Path A: Protected / Manual-Only Platforms (LinkedIn, Indeed, Wellfound, Upwork, Fiverr, Outlier, DataAnnotation, Naukri, etc.) ---
         if is_manual_platform:

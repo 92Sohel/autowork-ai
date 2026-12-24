@@ -75,12 +75,15 @@ class Settings(BaseSettings):
 
     @property
     def sqlalchemy_database_url(self) -> str:
-        """Normalize postgres:// URLs from Render/Railway/Heroku for SQLAlchemy 2.x."""
+        """Normalize postgres:// URLs and anchor relative sqlite:///./ paths to backend/."""
         url = self.DATABASE_URL
         if url.startswith("postgres://"):
             return "postgresql+psycopg2://" + url[len("postgres://"):]
         if url.startswith("postgresql://") and "+psycopg2" not in url:
             return "postgresql+psycopg2://" + url[len("postgresql://"):]
+        if url.startswith("sqlite:///./"):
+            rel = url[len("sqlite:///./"):]
+            return f"sqlite:///{(BASE_DIR / rel).resolve().as_posix()}"
         return url
 
     def ensure_dirs(self) -> None:

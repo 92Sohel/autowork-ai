@@ -288,6 +288,16 @@ async def run_application_automation(
             job.opportunity_status = "SUCCESSFULLY_SUBMITTED"
             job.failure_reason = ""
             job.manual_action_required = ""
+        elif not filled_fields:
+            application.status = "awaiting_approval"
+            application.verified_submission = False
+            application.blocked_reason = (
+                "No fillable application form fields found directly on this page "
+                "(likely a job description page with an external Apply button)."
+            )
+            job.opportunity_status = "UNSUPPORTED_APPLICATION"
+            job.failure_reason = application.blocked_reason
+            job.manual_action_required = "Open the direct application URL, click Apply on the job board, and submit using your recommended resume."
         else:
             application.status = "awaiting_approval"
             application.verified_submission = False
@@ -295,7 +305,7 @@ async def run_application_automation(
                 "Form prepared and saved for review. Auto-submission skipped "
                 "(requires AUTONOMOUS mode + verified confirmation)."
             )
-            job.opportunity_status = "RESUME_READY" if filled_fields else "UNSUPPORTED_APPLICATION"
+            job.opportunity_status = "RESUME_READY"
             job.manual_action_required = "Review the prepared form snapshot and submit manually using the direct application link."
         db.commit()
         return {
