@@ -214,6 +214,7 @@ class Job(Base):
     work_auth_requirements: Mapped[str] = mapped_column(String(255), default="")
     manual_action_required: Mapped[str] = mapped_column(Text, default="")
     failure_reason: Mapped[str] = mapped_column(Text, default="")
+    manual_alert_sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     salary_min: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     salary_max: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -316,7 +317,7 @@ class AutomationSettings(Base):
     __tablename__ = "automation_settings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    global_mode: Mapped[str] = mapped_column(String(30), default="preparation")  # discovery, preparation, autonomous
+    global_mode: Mapped[str] = mapped_column(String(30), default="autonomous")  # discovery, preparation, autonomous
     emergency_stop: Mapped[bool] = mapped_column(Boolean, default=False)
     scheduler_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     schedule_interval_hours: Mapped[int] = mapped_column(Integer, default=4)
@@ -324,6 +325,7 @@ class AutomationSettings(Base):
     threshold_excellent: Mapped[float] = mapped_column(Float, default=85.0)
     threshold_strong: Mapped[float] = mapped_column(Float, default=70.0)
     threshold_review: Mapped[float] = mapped_column(Float, default=55.0)
+    manual_alert_min_score: Mapped[float] = mapped_column(Float, default=50.0)
     min_auto_apply_score: Mapped[float] = mapped_column(Float, default=85.0)
     max_daily_applications: Mapped[int] = mapped_column(Integer, default=15)
 

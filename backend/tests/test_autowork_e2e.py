@@ -435,3 +435,76 @@ def test_opportunity_preservation_authenticity_and_daily_digest(client: TestClie
     # Clean up test-imported scam & duplicate rows
     client.delete(f"/api/jobs/{dup_imp.json()['job']['id']}", headers=auth_headers)
     client.delete(f"/api/jobs/{j['id']}", headers=auth_headers)
+
+
+def test_hybrid_autonomous_manual_platform_alerts_above_50(client: TestClient, auth_headers: dict):
+    # Ensure autonomous mode & 50% manual alert threshold
+    client.put(
+        "/api/automation/settings",
+        json={"global_mode": "autonomous", "manual_alert_min_score": 50.0, "emergency_stop": False},
+        headers=auth_headers,
+    )
+
+    # Import a >50% matching job on LinkedIn (manual-only platform)
+    li = client.post(
+        "/api/jobs/import",
+        json={
+            "platform": "linkedin",
+            "company": "Acme Global AI",
+            "title": "Remote Python & FastAPI Engineer",
+            "location_raw": "Remote - Worldwide (India eligible)",
+            "description": "100% remote worldwide role using Python, FastAPI, Docker, PostgreSQL, RAG, and LangGraph. 2+ years experience.",
+            "source_url": "https://www.linkedin.com/jobs/view/1234567890",
+        },
+        headers=auth_headers,
+    ).json()["job"]
+    assert li["match"]["overall_score"] > 50
+
+    # Import a low-match (<=50%) job on Upwork (should be preserved, NOT alerted)
+    uw = client.post(
+        "/api/jobs/import",
+        json={
+            "platform": "upwork",
+            "company": "Dentist Studio",
+            "title": "Dental Hygienist On-Site Coordinator",
+            "location_raw": "On-site only",
+            "description": "Manage chairside sterilization and dental X-ray scheduling in person.",
+            "source_url": "https://www.upwork.com/jobs/00001",
+            "is_freelance": True,
+        },
+        headers=auth_headers,
+    ).json()["job"]
+    assert uw["match"]["overall_score"] <= 50
+
+    # First autonomous cycle sends 12-field manual alert for LinkedIn >50% job
+    run1 = client.post("/api/automation/run-autonomous-now", json={"limit": 50, "include_samples": False}, headers=auth_headers)
+    assert run1.status_code == 200
+    r1 = run1.json()
+    assert r1["ok"] is True
+    assert r1["manual_alerts_sent"] >= 1
+    assert r1["skipped_low_score"] >= 1
+
+    # Verify LinkedIn job was moved to MANUAL_APPLICATION_REQUIRED & 12-field notification created
+    li_after = client.get(f"/api/jobs/{li['id']}", headers=auth_headers).json()
+    assert li_after["opportunity_status"] == "MANUAL_APPLICATION_REQUIRED"
+    notifs = client.get("/api/notifications", headers=auth_headers).json()["items"]
+    li_notif = next((n for n in notifs if "Acme Global AI" in n["title"]), None)
+    assert li_notif is not None
+    assert "Direct Application URL:" in li_notif["message"]
+    assert "Recommended Resume:" in li_notif["message"]
+    assert "Exact Action Required:" in li_notif["message"]
+    assert "NOT a probability" in li_notif["message"]
+
+    # Second cycle MUST NOT spam duplicate alerts for the same LinkedIn job
+    run2 = client.post("/api/automation/run-autonomous-now", json={"limit": 50, "include_samples": False}, headers=auth_headers).json()
+    assert run2["skipped_already_notified"] >= 1
+
+    # Emergency STOP halts autonomous cycle immediately
+    client.post("/api/automation/emergency-stop", json={"stop": True}, headers=auth_headers)
+    blocked = client.post("/api/automation/run-autonomous-now", json={}, headers=auth_headers).json()
+    assert blocked["ok"] is False and "STOP" in blocked["error"]
+    client.post("/api/automation/emergency-stop", json={"stop": False}, headers=auth_headers)
+
+    # Clean up test jobs
+    client.delete(f"/api/jobs/{li['id']}", headers=auth_headers)
+    client.delete(f"/api/jobs/{uw['id']}", headers=auth_headers)

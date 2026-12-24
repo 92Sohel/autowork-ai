@@ -42,6 +42,7 @@ from app.schemas.schemas import (
     TokenResponse,
 )
 from app.services.authenticity import OPPORTUNITY_STATUSES
+from app.services.autonomous_engine import run_hybrid_autonomous_cycle
 from app.services.discovery.registry import STARTER_SHORTLIST_SLUGS
 from app.services.matching_engine import rematch_all_jobs
 from app.services.notification_service import (
@@ -313,6 +314,7 @@ def get_automation_settings(db: Session = Depends(get_db), _: User = Depends(get
         "threshold_excellent": cfg.threshold_excellent,
         "threshold_strong": cfg.threshold_strong,
         "threshold_review": cfg.threshold_review,
+        "manual_alert_min_score": cfg.manual_alert_min_score if cfg.manual_alert_min_score is not None else 50.0,
         "min_auto_apply_score": cfg.min_auto_apply_score,
         "max_daily_applications": cfg.max_daily_applications,
         "weight_skills": cfg.weight_skills,
@@ -377,6 +379,16 @@ def toggle_emergency_stop(payload: dict[str, Any], db: Session = Depends(get_db)
 def queue_discovery_now(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     task = enqueue_task(db, "discover_jobs", {"limit": 15})
     return {"ok": True, "task_id": task.id, "status": task.status}
+
+
+@router.post("/automation/run-autonomous-now")
+async def run_autonomous_now(payload: dict[str, Any] = None, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    data = payload or {}
+    return await run_hybrid_autonomous_cycle(
+        db,
+        limit=min(100, max(1, int(data.get("limit", 30)))),
+        include_samples=bool(data.get("include_samples", False)),
+    )
 
 
 # --- Activity Logs & Notifications ---

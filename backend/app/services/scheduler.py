@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.database import SessionLocal
 from app.core.logging import log_activity, logger
 from app.models.models import AutomationSettings, AutomationTask
+from app.services.autonomous_engine import run_hybrid_autonomous_cycle
 from app.services.discovery.service import run_discovery_cycle
 from app.services.matching_engine import rematch_all_jobs
 from app.services.notification_service import create_notification, send_daily_digest
@@ -80,7 +81,17 @@ async def process_due_tasks() -> int:
                         query=task.payload.get("query", ""),
                         limit_per_platform=task.payload.get("limit", 15),
                     )
+                    # Automatically chain the Hybrid Autonomous Engine after every discovery cycle!
+                    if res.get("ok") and not (cfg and cfg.emergency_stop):
+                        auto_res = await run_hybrid_autonomous_cycle(db, limit=30)
+                        res["autonomous_cycle"] = auto_res
                     task.result = res
+                elif task.task_type == "autonomous_cycle":
+                    task.result = await run_hybrid_autonomous_cycle(
+                        db,
+                        limit=int(task.payload.get("limit", 30)),
+                        include_samples=bool(task.payload.get("include_samples", False)),
+                    )
                 elif task.task_type == "match_jobs":
                     task.result = rematch_all_jobs(db)
                 else:

@@ -75,6 +75,8 @@ def init_db() -> None:
     _ensure_column_exists("jobs", "manual_action_required", "TEXT DEFAULT ''")
     _ensure_column_exists("jobs", "failure_reason", "TEXT DEFAULT ''")
     _ensure_column_exists("jobs", "deadline_at", "DATETIME")
+    _ensure_column_exists("jobs", "manual_alert_sent_at", "DATETIME")
+    _ensure_column_exists("automation_settings", "manual_alert_min_score", "FLOAT DEFAULT 50.0")
     _ensure_column_exists("job_matches", "authenticity_score", "FLOAT DEFAULT 50.0")
     _ensure_column_exists("job_matches", "authenticity_status", "VARCHAR(50) DEFAULT 'AUTHENTICITY_CHECK_PENDING'")
     _ensure_column_exists("job_matches", "authenticity_breakdown", "JSON DEFAULT '{}'")

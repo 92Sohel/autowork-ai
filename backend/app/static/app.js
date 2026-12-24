@@ -255,6 +255,7 @@ async function renderOverview(el, ov) {
       <div class="row">
         <button id="qa-seed" class="btn btn-warning">Load Fictional Demo (3 Resumes + 7 Mock Jobs)</button>
         <button id="qa-discover" class="btn btn-primary">Run Live Remote Discovery Now</button>
+        <button id="qa-autonomous" class="btn btn-success">Run Autonomous Cycle Now</button>
         <button class="btn" onclick="navigate('resumes')">Upload Resumes</button>
         <button class="btn" onclick="navigate('matching')">Open Multi-Resume Matcher</button>
         <button class="btn" onclick="navigate('ollama')">Test Ollama Connection</button>
@@ -295,6 +296,15 @@ async function renderOverview(el, ov) {
       const res = await api("/api/jobs/discover", { method: "POST", body: { limit: 15 } });
       toast(`Discovery done: ${res.new_jobs} new, ${res.duplicates} duplicates, ${res.errors.length} error(s).`);
       navigate("jobs");
+    } catch (e) { toast(e.message, true); }
+  });
+  $("#qa-autonomous").addEventListener("click", async () => {
+    toast("Running hybrid autonomous cycle (auto-apply open roles + email >50% manual alerts)…");
+    try {
+      const res = await api("/api/automation/run-autonomous-now", { method: "POST", body: { limit: 30 } });
+      if (!res.ok) return toast(res.error || "Autonomous cycle blocked.", true);
+      toast(`Done: ${res.auto_submitted} auto-submitted, ${res.manual_alerts_sent} manual alert(s) emailed, ${res.blocked_captcha} CAPTCHA, ${res.blocked_login} login.`);
+      navigate("overview");
     } catch (e) { toast(e.message, true); }
   });
 }
@@ -1129,6 +1139,7 @@ async function renderAutomation(el) {
             </select>
           </label>
           <label>Max Daily Applications<input type="number" id="as-max" value="${s.max_daily_applications}"/></label>
+          <label>Manual Email Alert Threshold (&gt; %)<input type="number" id="as-manual" value="${s.manual_alert_min_score ?? 50}"/></label>
           <label>Min Auto-Apply Score (%)<input type="number" id="as-min" value="${s.min_auto_apply_score}"/></label>
           <label>Excellent Threshold (%)<input type="number" id="as-te" value="${s.threshold_excellent}"/></label>
           <label>Strong Threshold (%)<input type="number" id="as-ts" value="${s.threshold_strong}"/></label>
@@ -1149,7 +1160,8 @@ async function renderAutomation(el) {
         <label class="checkbox-row"><input type="checkbox" id="as-paid" ${s.allow_paid_credits?"checked":""}/> Allow Paid Application Credits (recommended: OFF)</label>
         <div class="row mt-12">
           <button type="submit" class="btn btn-primary">Save Settings &amp; Re-Match</button>
-          <button type="button" id="as-queue" class="btn">Queue Discovery Task Now</button>
+          <button type="button" id="as-run-auto" class="btn btn-success">Run Autonomous Cycle Now</button>
+          <button type="button" id="as-queue" class="btn">Queue Discovery + Auto Cycle</button>
         </div>
       </form>
     </div>
@@ -1161,7 +1173,9 @@ async function renderAutomation(el) {
         method: "PUT",
         body: {
           global_mode: $("#as-mode").value, schedule_interval_hours: Number($("#as-int").value),
-          max_daily_applications: Number($("#as-max").value), min_auto_apply_score: Number($("#as-min").value),
+          max_daily_applications: Number($("#as-max").value),
+          manual_alert_min_score: Number($("#as-manual").value),
+          min_auto_apply_score: Number($("#as-min").value),
           threshold_excellent: Number($("#as-te").value), threshold_strong: Number($("#as-ts").value), threshold_review: Number($("#as-tr").value),
           weight_skills: Number($("#w-sk").value), weight_experience: Number($("#w-ex").value), weight_location: Number($("#w-loc").value),
           weight_education: Number($("#w-ed").value), weight_salary: Number($("#w-sal").value), weight_employment_type: Number($("#w-emp").value),
@@ -1173,9 +1187,17 @@ async function renderAutomation(el) {
       navigate("automation");
     } catch (err) { toast(err.message, true); }
   });
+  $("#as-run-auto").addEventListener("click", async () => {
+    toast("Running hybrid autonomous cycle…");
+    try {
+      const res = await api("/api/automation/run-autonomous-now", { method: "POST", body: { limit: 30 } });
+      if (!res.ok) return toast(res.error || "Blocked.", true);
+      toast(`Cycle done: ${res.auto_submitted} auto-submitted, ${res.manual_alerts_sent} manual alert(s) emailed.`);
+    } catch (err) { toast(err.message, true); }
+  });
   $("#as-queue").addEventListener("click", async () => {
     const res = await api("/api/automation/queue-discovery", { method: "POST" });
-    toast(`Queued background discovery task #${res.task_id}.`);
+    toast(`Queued background discovery + autonomous task #${res.task_id}.`);
   });
 }
 

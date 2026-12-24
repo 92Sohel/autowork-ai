@@ -23,11 +23,12 @@ def bootstrap_database(db: Session) -> None:
         )
         db.add(admin)
 
-    # 2. Automation & Ollama settings singleton
+    # 2. Automation & Ollama settings singleton (Hybrid Autonomous mode enabled by default)
     if not db.query(AutomationSettings).filter(AutomationSettings.id == 1).first():
         cfg = AutomationSettings(
             id=1,
-            global_mode="preparation",
+            global_mode="autonomous",
+            manual_alert_min_score=50.0,
             emergency_stop=False,
             scheduler_enabled=settings.SCHEDULER_ENABLED,
             schedule_interval_hours=settings.DEFAULT_DISCOVERY_INTERVAL_HOURS,

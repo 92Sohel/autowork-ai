@@ -162,6 +162,7 @@ class AutomationSettingsUpdate(BaseModel):
     threshold_excellent: Optional[float] = None
     threshold_strong: Optional[float] = None
     threshold_review: Optional[float] = None
+    manual_alert_min_score: Optional[float] = None
     min_auto_apply_score: Optional[float] = None
     max_daily_applications: Optional[int] = None
     weight_skills: Optional[float] = None
