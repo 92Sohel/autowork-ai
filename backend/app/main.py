@@ -103,4 +103,7 @@ elif STATIC_FALLBACK.exists() and (STATIC_FALLBACK / "index.html").exists():
 
     @app.get("/", include_in_schema=False)
     def serve_builtin_dashboard():
-        return FileResponse(STATIC_FALLBACK / "index.html")
+        return FileResponse(
+            STATIC_FALLBACK / "index.html",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
