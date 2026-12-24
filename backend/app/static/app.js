@@ -226,8 +226,10 @@ async function navigate(page) {
 async function renderOverview(el, ov) {
   const m = ov.metrics;
   const p = ov.platforms;
-  const ollamaWarning = !ov.ollama.connected
-    ? `<div class="alert alert-warn">Ollama is currently disconnected (<code>${esc(ov.ollama.base_url)}</code>). Deterministic resume extraction, eligibility checks, matching, and scheduling continue safely; AI generation queues/falls back until Ollama reconnects. <button class="btn btn-sm btn-primary" onclick="navigate('ollama')">Configure Ollama</button></div>`
+  const aiRouter = ov.ai_router || {};
+  const chain = aiRouter.active_fallback_chain || [];
+  const ollamaWarning = chain.length === 0
+    ? `<div class="alert alert-warn">No AI provider is currently ready. Deterministic resume extraction, eligibility checks, matching, and scheduling continue safely; add a free API key (Gemini, Groq, OpenRouter) or connect Ollama. <button class="btn btn-sm btn-primary" onclick="navigate('ollama')">Configure AI Providers</button></div>`
     : "";
   const sampleBanner = m.sample_opportunities > 0
     ? `<div class="alert alert-warn">Workspace includes <b>${m.sample_opportunities} clearly labeled FICTIONAL SAMPLE</b> mock listing(s) for safe end-to-end testing. Real live jobs discovered via API/RSS never carry the sample tag.</div>`
@@ -267,15 +269,15 @@ async function renderOverview(el, ov) {
         <button id="qa-autonomous" class="btn btn-success">Run Autonomous Cycle Now</button>
         <button class="btn" onclick="navigate('resumes')">Upload Resumes</button>
         <button class="btn" onclick="navigate('matching')">Open Multi-Resume Matcher</button>
-        <button class="btn" onclick="navigate('ollama')">Test Ollama Connection</button>
+        <button class="btn" onclick="navigate('ollama')">Manage AI Providers</button>
       </div>
     </div>
 
     <div class="grid grid-2 mt-16">
       <div class="card">
         <div class="card-header"><h3>System Readiness</h3></div>
-        <p><b>Ollama AI Brain:</b> ${ov.ollama.connected ? `<span class="badge badge-success">Connected</span>` : `<span class="badge badge-danger">Disconnected</span>`} <code>${esc(ov.ollama.base_url)}</code></p>
-        <p><b>Configured Model:</b> <code>${esc(ov.ollama.configured_model || "Not selected")}</code></p>
+        <p><b>Primary AI Brain:</b> ${chain.length > 0 ? `<span class="badge badge-success">Active</span> <code>${esc(chain[0])}</code>` : `<span class="badge badge-danger">Not Configured</span>`}</p>
+        <p><b>Auto-Fallback:</b> ${aiRouter.auto_fallback ? `<span class="badge badge-info">ON</span>` : `<span class="badge badge-muted">OFF</span>`} <span class="muted">${chain.length > 1 ? `→ ${esc(chain.slice(1).join(" → "))}` : "(only 1 ready provider with key/model)"}</span></p>
         <p><b>Background Scheduler:</b> ${ov.scheduler.running ? `<span class="badge badge-success">Running</span>` : `<span class="badge badge-warning">Stopped</span>`}</p>
         <p><b>Automation Mode:</b> <code>${esc(ov.automation.global_mode.toUpperCase())}</code></p>
       </div>
