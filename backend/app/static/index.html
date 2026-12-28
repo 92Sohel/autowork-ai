@@ -11,7 +11,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
   <link rel="apple-touch-icon" href="/static/icon.svg" />
   <title>AutoWork AI — Autonomous Remote Work & Freelancing Agent</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261228" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261228c" />
 </head>
 <body>
   <!-- Auth Overlay -->
@@ -55,6 +55,7 @@
 
       <nav id="nav-menu" class="nav-menu">
         <button data-page="overview" class="nav-item active">Overview</button>
+        <button data-page="assistant" class="nav-item">AI Assistant</button>
         <button data-page="resumes" class="nav-item">Resume Management</button>
         <button data-page="profile" class="nav-item">Candidate Profile</button>
         <button data-page="jobs" class="nav-item">Job Discovery</button>
@@ -111,6 +112,23 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=20261228"></script>
+  <!-- Floating AI Assistant Widget (visible once signed in) -->
+  <button id="chat-fab" class="chat-fab hidden" title="Ask AutoWork AI Assistant">AI Chat</button>
+  <div id="chat-widget" class="chat-widget hidden">
+    <div class="chat-widget-head">
+      <div><b>AutoWork AI Assistant</b><div class="muted" style="font-size:11px">Live DB access · Track &amp; control</div></div>
+      <div class="row">
+        <button id="chat-widget-expand" class="btn btn-sm btn-ghost" title="Open full page">Full</button>
+        <button id="chat-widget-close" class="btn btn-sm btn-ghost" title="Close">✕</button>
+      </div>
+    </div>
+    <div id="chat-widget-msgs" class="chat-msgs"></div>
+    <form id="chat-widget-form" class="chat-input-row">
+      <input id="chat-widget-input" placeholder="Ask status, jobs, blockers, or run actions…" autocomplete="off" />
+      <button type="submit" class="btn btn-sm btn-primary">Send</button>
+    </form>
+  </div>
+
+  <script src="/static/app.js?v=20261228c"></script>
 </body>
 </html>

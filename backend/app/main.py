@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import routes_applications, routes_jobs, routes_resumes, routes_system
+from app.api import routes_applications, routes_chat, routes_jobs, routes_resumes, routes_system
 from app.core.config import get_settings
 from app.core.database import SessionLocal, init_db
 from app.core.logging import logger
@@ -82,6 +82,7 @@ app.include_router(routes_system.router)
 app.include_router(routes_resumes.router)
 app.include_router(routes_jobs.router)
 app.include_router(routes_applications.router)
+app.include_router(routes_chat.router)
 
 # Serve built React dashboard if present (frontend/dist), OR fallback to built-in zero-Node UI (app/static)
 FRONTEND_DIST = Path(__file__).resolve().parents[3] / "frontend" / "dist"

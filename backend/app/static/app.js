@@ -12,6 +12,7 @@ const state = {
 
 const PAGE_META = {
   overview: ["Overview", "Real-time control center for remote employment & freelancing automation"],
+  assistant: ["AI Assistant", "Ask anything about your live jobs, resumes, autonomous history, blockers & trigger actions"],
   resumes: ["Resume Management & Intelligence", "Multi-resume profiles, conflict detector, compatibility matrix & skills index"],
   profile: ["Candidate Master Profile", "Editable verified profile separate from individual uploaded resumes"],
   jobs: ["Job Discovery", "Remote-only opportunities checked for India/worldwide eligibility"],
@@ -133,12 +134,15 @@ function updateTopbarChips(overview) {
 function showApp() {
   $("#auth-screen").classList.add("hidden");
   $("#app-shell").classList.remove("hidden");
+  $("#chat-fab")?.classList.remove("hidden");
   navigate(state.page);
 }
 function logout() {
   state.token = "";
   localStorage.removeItem("aw_token");
   $("#app-shell").classList.add("hidden");
+  $("#chat-fab")?.classList.add("hidden");
+  $("#chat-widget")?.classList.add("hidden");
   $("#auth-screen").classList.remove("hidden");
 }
 $("#login-form").addEventListener("submit", async (e) => {
@@ -203,6 +207,7 @@ async function navigate(page) {
     state.cache.overview = ov;
     switch (page) {
       case "overview": await renderOverview(content, ov); break;
+      case "assistant": await renderAssistant(content); break;
       case "resumes": await renderResumes(content); break;
       case "profile": await renderMasterProfile(content); break;
       case "jobs": await renderJobs(content, false); break;
@@ -1457,6 +1462,110 @@ async function renderNotifications(el) {
   });
   $("#mark-all-read").addEventListener("click", async () => { await api("/api/notifications/read-all", { method: "POST" }); navigate("notifications"); });
 }
+
+// ==================== AI ASSISTANT CHATBOT (FULL PAGE + FLOATING WIDGET) ====================
+function renderChatMessagesHtml(items) {
+  if (!items || !items.length) {
+    return `<div class="chat-bubble chat-bot">Hi! I have full live visibility into your AutoWork AI platform — resumes, jobs, match &amp; authenticity scores, autonomous submission history, blockers, logs, emails, and AI providers.<br/><br/>Ask me anything (e.g. <i>"What's going on right now?"</i>, <i>"Why didn't it auto-submit?"</i>, or <i>"Run autonomous cycle"</i>).</div>`;
+  }
+  return items.map((m) => `
+    <div class="chat-bubble ${m.role === "user" ? "chat-user" : "chat-bot"}">
+      <div>${esc(m.content)}</div>
+      ${m.role === "assistant" ? `<div class="chat-meta">${m.provider_used ? `via ${esc(m.provider_used)}` : ""}${m.action_taken?.action ? ` · action: ${esc(m.action_taken.action)}` : ""}</div>` : ""}
+    </div>
+  `).join("");
+}
+
+async function loadChatInto(container) {
+  try {
+    const res = await api("/api/chat/history?limit=60");
+    container.innerHTML = renderChatMessagesHtml(res.items);
+    container.scrollTop = container.scrollHeight;
+  } catch (err) {
+    container.innerHTML = `<div class="alert alert-error">${esc(err.message)}</div>`;
+  }
+}
+
+async function sendChatTo(text, container, inputEl) {
+  const msg = (text || "").trim();
+  if (!msg) return;
+  if (inputEl) inputEl.value = "";
+  const tempUser = document.createElement("div");
+  tempUser.className = "chat-bubble chat-user";
+  tempUser.textContent = msg;
+  container.appendChild(tempUser);
+  const thinking = document.createElement("div");
+  thinking.className = "chat-bubble chat-bot muted";
+  thinking.textContent = "Checking live platform data…";
+  container.appendChild(thinking);
+  container.scrollTop = container.scrollHeight;
+  try {
+    await api("/api/chat", { method: "POST", body: { message: msg } });
+    await loadChatInto(container);
+    const ov = await api("/api/overview").catch(() => null);
+    updateTopbarChips(ov);
+  } catch (err) {
+    thinking.textContent = `Error: ${err.message}`;
+  }
+}
+
+async function renderAssistant(el) {
+  const quickPrompts = [
+    "Give me a complete status summary of what's going on right now.",
+    "How many jobs were autonomously submitted vs blocked?",
+    "Show my top 5 matching jobs and what I should do next.",
+    "Why haven't some jobs auto-applied yet?",
+    "Check my AI providers, Gmail alerts, and scheduler health.",
+    "Run autonomous cycle",
+  ];
+  el.innerHTML = `
+    <div class="card chat-page-card">
+      <div class="card-header">
+        <div><h3>AutoWork AI Assistant</h3><p class="muted">Live read access to your entire database + safe tracking &amp; action controls</p></div>
+        <button id="chat-clear-btn" class="btn btn-sm btn-danger">Clear Chat</button>
+      </div>
+      <div class="tag-list mb-12">
+        ${quickPrompts.map((p) => `<button class="btn btn-sm chat-qp" data-q="${esc(p)}">${esc(p)}</button>`).join("")}
+      </div>
+      <div id="chat-page-msgs" class="chat-msgs" style="background:var(--bg);border-radius:10px;border:1px solid var(--border)"></div>
+      <form id="chat-page-form" class="chat-input-row" style="border-top:0;padding:12px 0 0;background:transparent">
+        <input id="chat-page-input" placeholder="Ask about jobs, applications, scores, errors, or say 'run discovery' / 'mark application #3 as interview'…" autocomplete="off" />
+        <button type="submit" class="btn btn-primary">Send</button>
+      </form>
+    </div>
+  `;
+  const box = $("#chat-page-msgs");
+  const inp = $("#chat-page-input");
+  await loadChatInto(box);
+  $("#chat-page-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    sendChatTo(inp.value, box, inp);
+  });
+  el.querySelectorAll(".chat-qp").forEach((b) => {
+    b.addEventListener("click", () => sendChatTo(b.dataset.q, box, inp));
+  });
+  $("#chat-clear-btn").addEventListener("click", async () => {
+    if (!confirm("Clear chat history?")) return;
+    await api("/api/chat/history", { method: "DELETE" });
+    await loadChatInto(box);
+  });
+}
+
+// Floating widget bindings
+$("#chat-fab")?.addEventListener("click", async () => {
+  const w = $("#chat-widget");
+  w.classList.toggle("hidden");
+  if (!w.classList.contains("hidden")) await loadChatInto($("#chat-widget-msgs"));
+});
+$("#chat-widget-close")?.addEventListener("click", () => $("#chat-widget")?.classList.add("hidden"));
+$("#chat-widget-expand")?.addEventListener("click", () => {
+  $("#chat-widget")?.classList.add("hidden");
+  navigate("assistant");
+});
+$("#chat-widget-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  sendChatTo($("#chat-widget-input").value, $("#chat-widget-msgs"), $("#chat-widget-input"));
+});
 
 // ==================== 14. CLOUD SERVER STATUS ====================
 async function renderCloud(el) {

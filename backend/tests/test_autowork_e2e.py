@@ -648,3 +648,38 @@ def test_autonomous_history_and_imap_footer_filter(client: TestClient, auth_head
     ov = client.get("/api/overview", headers=auth_headers).json()
     assert "autonomous_submitted" in ov["metrics"]
     assert "autonomous_attempted" in ov["metrics"]
+
+
+def test_platform_aware_chatbot_snapshot_actions_and_history(client: TestClient, auth_headers: dict):
+    # Live secret-free snapshot exposes real platform state without leaking keys/passwords
+    snap = client.get("/api/chat/snapshot", headers=auth_headers)
+    assert snap.status_code == 200
+    sdata = snap.json()
+    assert "jobs_overview" in sdata
+    assert "applications_overview" in sdata
+    assert "ai_router" in sdata
+    assert "password" not in str(sdata).lower().replace("has_smtp_password", "")
+
+    # Send a status question (falls back honestly to live_db_fallback when test Ollama is offline)
+    reply = client.post("/api/chat", json={"message": "What is going on right now?"}, headers=auth_headers)
+    assert reply.status_code == 200
+    msg = reply.json()["message"]
+    assert msg["role"] == "assistant"
+    assert "AutoWork AI" in msg["content"]
+    assert msg["provider_used"]
+
+    # Explicit safe action command: Emergency Stop & Resume via chat
+    stop_r = client.post("/api/chat", json={"message": "emergency stop"}, headers=auth_headers)
+    assert stop_r.status_code == 200
+    assert stop_r.json()["action_taken"]["action"] == "emergency_stop"
+    assert client.get("/api/automation/settings", headers=auth_headers).json()["emergency_stop"] is True
+
+    res_r = client.post("/api/chat", json={"message": "resume the agent"}, headers=auth_headers)
+    assert res_r.status_code == 200
+    assert client.get("/api/automation/settings", headers=auth_headers).json()["emergency_stop"] is False
+
+    # History persists & clears cleanly
+    hist = client.get("/api/chat/history", headers=auth_headers).json()["items"]
+    assert len(hist) >= 6
+    clr = client.delete("/api/chat/history", headers=auth_headers)
+    assert clr.status_code == 200 and clr.json()["deleted"] >= 6
