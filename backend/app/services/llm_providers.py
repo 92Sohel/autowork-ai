@@ -346,7 +346,7 @@ class MultiProviderLLMRouter:
             "api_key": (self.provider_keys.get(pid) or "").strip(),
         }
 
-    def candidate_chain(self) -> list[dict[str, Any]]:
+    def candidate_chain(self, include_ollama: bool = True) -> list[dict[str, Any]]:
         order = [self.primary_provider]
         if self.auto_fallback:
             for p in PROVIDER_CATALOG:
@@ -354,6 +354,8 @@ class MultiProviderLLMRouter:
                     order.append(p["id"])
         chain: list[dict[str, Any]] = []
         for pid in order:
+            if not include_ollama and pid == "ollama":
+                continue
             r = self._resolve_provider(pid)
             if not r["enabled"]:
                 continue
@@ -395,8 +397,9 @@ class MultiProviderLLMRouter:
         user_prompt: str,
         json_mode: bool = False,
         temperature: Optional[float] = None,
+        include_ollama: bool = True,
     ) -> str:
-        chain = self.candidate_chain()
+        chain = self.candidate_chain(include_ollama=include_ollama)
         if not chain:
             raise RuntimeError("No AI provider configured with a model/API key. Configure Gemini, Groq, OpenRouter, or Ollama in AI Providers.")
         errors: list[str] = []

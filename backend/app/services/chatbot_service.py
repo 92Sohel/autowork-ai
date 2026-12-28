@@ -431,8 +431,15 @@ async def handle_chat_message(db: Session, user_message: str) -> dict[str, Any]:
 
     router = MultiProviderLLMRouter.from_db(db)
     provider_used = "live_db_fallback"
+    # Never silently hijack the chatbot onto local Ollama when cloud providers are configured!
+    has_cloud_chain = bool(router.candidate_chain(include_ollama=False))
     try:
-        reply_text = await router.chat(system_prompt, user_prompt, json_mode=False)
+        reply_text = await router.chat(
+            system_prompt,
+            user_prompt,
+            json_mode=False,
+            include_ollama=not has_cloud_chain,
+        )
         if router.last_used_provider:
             provider_used = f"{router.last_used_provider}:{router.last_used_model}"
     except Exception as exc:
