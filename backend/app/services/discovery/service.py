@@ -130,7 +130,10 @@ async def run_discovery_cycle(
     if cfg and cfg.emergency_stop:
         return {"ok": False, "error": "Emergency STOP is active. Discovery aborted.", "platforms": {}}
 
-    q = db.query(PlatformIntegration).filter(PlatformIntegration.enabled.is_(True))
+    q = db.query(PlatformIntegration).filter(
+        (PlatformIntegration.enabled.is_(True))
+        | (PlatformIntegration.integration_status.in_(["working_api", "working_rss"]))
+    )
     if platform_slugs:
         q = db.query(PlatformIntegration).filter(PlatformIntegration.slug.in_(platform_slugs))
     platforms = q.all()

@@ -63,9 +63,10 @@ def bootstrap_database(db: Session) -> None:
             )
         )
 
-    # 4. Seed & sync all 100 PDF remote-work platforms honestly (preserving user enabled/notes/creds)
+    # 4. Seed & sync all 100 PDF remote-work platforms honestly (auto-enable all working API/RSS platforms!)
     existing_by_slug = {p.slug: p for p in db.query(PlatformIntegration).all()}
     for item in PLATFORM_CATALOG:
+        is_auto_syncable = item["integration_status"] in ("working_api", "working_rss")
         existing = existing_by_slug.get(item["slug"])
         if not existing:
             db.add(
@@ -79,16 +80,18 @@ def bootstrap_database(db: Session) -> None:
                     supports_auto_apply=item["supports_auto_apply"],
                     requires_auth=item["requires_auth"],
                     has_paid_credits=item["has_paid_credits"],
-                    enabled=item["enabled"],
+                    enabled=True if is_auto_syncable else item["enabled"],
                     notes=item["notes"],
                 )
             )
         else:
-            # Keep directory metadata (category, name, PDF URL) fresh without overwriting user toggles/credentials
+            # Keep directory metadata fresh and auto-enable any platform that has/gains a working API/RSS adapter
             existing.name = item["name"]
             existing.category = item["category"]
             existing.base_url = item["base_url"]
             existing.integration_status = item["integration_status"]
             existing.discovery_method = item["discovery_method"]
+            if is_auto_syncable:
+                existing.enabled = True
 
     db.commit()

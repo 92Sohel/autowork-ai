@@ -1071,7 +1071,13 @@ async function renderPlatforms(el) {
                   <td>${p.base_url ? `<a class="btn btn-sm btn-success" href="${esc(p.base_url)}" target="_blank" rel="noopener noreferrer">Open / Apply ↗</a>` : "—"}</td>
                   <td>${statusBadge(p.integration_status)}<div class="muted"><code>${esc(p.discovery_method)}</code></div></td>
                   <td class="muted">${p.requires_auth ? "Login" : "Public"}${p.has_paid_credits ? " · <b>Credits/Fees</b>" : ""}</td>
-                  <td><input type="checkbox" ${p.enabled?"checked":""} onchange="togglePlatform('${p.slug}', this.checked)" style="width:auto" title="Enable/disable automated sync"/></td>
+                  <td>${
+                    (p.integration_status === "working_api" || p.integration_status === "working_rss")
+                      ? `<span class="badge badge-success">Auto-Sync ON</span>`
+                      : (p.supports_gmail_alerts
+                          ? `<span class="badge badge-info" title="Turn on free job alerts in this platform so AutoWork AI imports them from Gmail automatically">Gmail Alerts</span>`
+                          : `<span class="badge badge-muted">Manual Only</span>`)
+                  }</td>
                   <td class="muted">${esc(p.notes)}</td>
                 </tr>
               `).join("")}

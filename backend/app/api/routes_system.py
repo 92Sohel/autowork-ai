@@ -44,7 +44,7 @@ from app.schemas.schemas import (
 from app.services.authenticity import OPPORTUNITY_STATUSES
 from app.services.autonomous_engine import run_hybrid_autonomous_cycle
 from app.services.discovery.registry import STARTER_SHORTLIST_SLUGS
-from app.services.email_alert_ingestion import ingest_job_alerts_from_imap
+from app.services.email_alert_ingestion import PLATFORM_ALERT_RULES, ingest_job_alerts_from_imap
 from app.services.llm_providers import (
     PROVIDER_MAP,
     MultiProviderLLMRouter,
@@ -197,6 +197,9 @@ def update_master_profile(body: MasterProfileUpdate, db: Session = Depends(get_d
 
 
 # --- Website Integrations ---
+_GMAIL_ALERT_SLUGS = {rule[0] for rule in PLATFORM_ALERT_RULES}
+
+
 @router.get("/platforms")
 def list_platforms(category: str = "", db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     q = db.query(PlatformIntegration)
@@ -214,6 +217,7 @@ def list_platforms(category: str = "", db: Session = Depends(get_db), _: User = 
                 "integration_status": p.integration_status,
                 "discovery_method": p.discovery_method,
                 "supports_auto_apply": p.supports_auto_apply,
+                "supports_gmail_alerts": p.slug in _GMAIL_ALERT_SLUGS,
                 "requires_auth": p.requires_auth,
                 "has_paid_credits": p.has_paid_credits,
                 "enabled": p.enabled,
