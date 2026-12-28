@@ -634,6 +634,47 @@ def test_autonomous_history_and_imap_footer_filter(client: TestClient, auth_head
     )
     assert ignored == []
 
+    # Indeed application confirmation emails & safety/article/footer links MUST be rejected
+    conf_ignored = parse_job_alert_email(
+        sender="Indeed <indeedapply@indeed.com>",
+        subject="Indeed Application: AML/KYC Compliance Officer",
+        html_body=(
+            '<a href="https://apply.indeed.com/indeedapply/confirmemail/fraudlink?iaUid=123">Learn how to avoid scams</a>'
+            '<a href="https://apply.indeed.com/indeedapply/confirmemail/contactus?iaUid=123">contact Indeed</a>'
+            '<a href="http://in.indeed.com/cmp/Matrix-Global/reviews?campaignid=IAconfirm">3 reviews</a>'
+            '<a href="https://engage.indeed.com/f/a/abc">Report this message on Indeed.</a>'
+        ),
+    )
+    assert conf_ignored == []
+
+    # Even inside a normal alert email, non-job links (blog/contactus/fraudlink/company page) MUST be dropped while real /viewjob passes
+    mixed = parse_job_alert_email(
+        sender="Indeed <alert@indeed.com>",
+        subject="Remote Python Jobs",
+        html_body=(
+            '<a href="https://apply.indeed.com/indeedapply/confirmemail/fraudlink?iaUid=123">Learn how to avoid scams</a>'
+            '<a href="https://www.indeed.com/career-advice/finding-a-job/tips">Career Advice Guide</a>'
+            '<a href="https://www.indeed.com/viewjob?jk=abc12345">Senior Python Engineer - Acme Remote</a>'
+        ),
+    )
+    assert len(mixed) == 1
+    assert mixed[0].title == "Senior Python Engineer"
+    assert mixed[0].company == "Acme Remote"
+
+    # Round-robin selector MUST include every platform fairly instead of letting one platform starve others
+    from types import SimpleNamespace
+    from app.services.autonomous_engine import _select_jobs_round_robin_by_platform
+
+    def _fake(jid, plat, score):
+        return SimpleNamespace(id=jid, platform=plat, match=SimpleNamespace(overall_score=score))
+
+    pool = [
+        _fake(1, "indeed", 99), _fake(2, "indeed", 98), _fake(3, "indeed", 97),
+        _fake(4, "remotive", 75), _fake(5, "himalayas", 72), _fake(6, "weworkremotely", 70),
+    ]
+    picked = _select_jobs_round_robin_by_platform(pool, limit=4)
+    assert {j.platform for j in picked} == {"indeed", "remotive", "himalayas", "weworkremotely"}
+
     # Dedicated autonomous history API returns structured summary & items
     hist = client.get("/api/applications/autonomous-history", headers=auth_headers)
     assert hist.status_code == 200

@@ -25,36 +25,78 @@ from app.services.notification_service import _get_smtp_config
 from app.services.skills_taxonomy import extract_skills_from_text
 
 # Sender domain/keyword -> (platform_slug, url_must_contain_substrings, is_freelance)
+# Strict job-listing URL markers ONLY (never bare domain catch-alls that grab footer/article links!)
 PLATFORM_ALERT_RULES: list[tuple[str, tuple[str, ...], tuple[str, ...], bool]] = [
-    ("linkedin", ("linkedin.com",), ("/jobs/view/", "/comm/jobs/view/", "linkedin.com/jobs/"), False),
-    ("indeed", ("indeed.com", "indeedemail.com"), ("/viewjob", "/rc/clk", "jk=", "indeed.com/"), False),
+    ("linkedin", ("linkedin.com",), ("/jobs/view/", "/comm/jobs/view/"), False),
+    ("indeed", ("indeed.com", "indeedemail.com"), ("/viewjob", "/rc/clk", "jk="), False),
     ("wellfound", ("wellfound.com", "angel.co"), ("/jobs/", "/role/"), False),
-    ("naukri", ("naukri.com",), ("/job-listings-", "naukri.com/job"), False),
-    ("foundit", ("foundit.in", "monsterindia.com"), ("/job/", "foundit.in/"), False),
-    ("glassdoor", ("glassdoor.com", "glassdoor.co.in"), ("/job-listing/", "/partner/jobListing", "jl="), False),
+    ("naukri", ("naukri.com",), ("/job-listings-", "/job-listing-"), False),
+    ("foundit", ("foundit.in", "monsterindia.com"), ("/job/", "/seeker/job"), False),
+    ("glassdoor", ("glassdoor.com", "glassdoor.co.in"), ("/job-listing/", "/partner/joblisting", "jl="), False),
     ("upwork", ("upwork.com",), ("/jobs/", "/freelance-jobs/"), True),
     ("freelancer", ("freelancer.com",), ("/projects/",), True),
     ("internshala", ("internshala.com",), ("/internship/detail/", "/job/detail/"), False),
-    ("instahyre", ("instahyre.com",), ("/job-", "/opportunities"), False),
+    ("instahyre", ("instahyre.com",), ("/job-", "/opportunities/"), False),
     ("cutshort", ("cutshort.io",), ("/job/", "/jobs/"), False),
-    ("hirist", ("hirist.com", "hirist.tech"), ("/j/", "/job"), False),
-    ("outlier", ("outlier.ai",), ("outlier.ai/",), True),
-    ("dataannotation", ("dataannotation.tech",), ("dataannotation.tech/",), True),
-    ("oneforma", ("oneforma.com",), ("oneforma.com/",), True),
-    ("crowdgen", ("crowdgen.com", "appen.com"), ("crowdgen.com/", "appen.com/"), True),
-    ("telus_ai", ("telusdigital.com", "telusinternational.com"), ("telusdigital.com/", "careers"), True),
-    ("utest", ("utest.com",), ("/projects/", "utest.com/"), True),
+    ("hirist", ("hirist.com", "hirist.tech"), ("/j/", "/job/"), False),
+    ("outlier", ("outlier.ai",), ("/project", "/task", "/opportunities", "/jobs", "/roles"), True),
+    ("dataannotation", ("dataannotation.tech",), ("/projects", "/tasks", "/worker"), True),
+    ("oneforma", ("oneforma.com",), ("/jobs/", "/project", "/opportunities"), True),
+    ("crowdgen", ("crowdgen.com", "appen.com"), ("/projects/", "/opportunities", "/jobs/"), True),
+    ("telus_ai", ("telusdigital.com", "telusinternational.com"), ("/careers/", "/jobs/", "/job/"), True),
+    ("utest", ("utest.com",), ("/projects/",), True),
 ]
+
+# Subject patterns that are NOT new job-alert emails (confirmations, recruiter messages, receipts, etc.)
+_SKIP_SUBJECT_RE = re.compile(
+    r"(indeed application:|you applied|application submitted|application received|thank you for applying|"
+    r"new message from|message from|replied to your|interview invite|password reset|verify your email|"
+    r"security alert|sign[- ]in attempt|receipt|invoice|subscription|terms of service|privacy update|"
+    r"how to avoid scams|career advice|weekly digest blog|newsletter|account notification|profile view)",
+    re.I,
+)
+
+# URL substrings that are articles, footers, confirmations, messages, company pages, or UI buttons — NEVER jobs
+_SKIP_URL_SUBSTRINGS = (
+    "unsubscribe", "preferences", "privacy", "optout", "mailto:", "/help", "/helpcenter",
+    "/legal", "terms-of-service", "/tos", "cookies", "security.", "support.",
+    "indeed.com/legal", "indeed.com/help",
+    "/confirmemail/", "fraudlink", "contactus", "contact-us", "engage.indeed.com",
+    "/cmp/", "/reviews", "/salaries", "/career-advice", "/career/", "/articles/",
+    "/article/", "/blog/", "/blogs/", "/guide/", "/guides/", "/news/", "/story/",
+    "/faq", "/feedback", "/report", "/messages/", "/message/", "/notifications",
+    "/settings", "/profile", "/resume", "/myjobs", "/account", "/pause",
+    "linkedin.com/pulse/", "linkedin.com/feed/", "linkedin.com/in/", "linkedin.com/learning/",
+    "upwork.com/resources/", "upwork.com/blog/", "upwork.com/hire/",
+    "outlier.ai/blog", "naukri.com/blog", "glassdoor.com/blog",
+    "campaignid=iaconfirm", "campaignid=ia",
+)
 
 _SKIP_LINK_TEXT = {
     "unsubscribe", "manage alerts", "manage your alerts", "view all jobs", "see all jobs",
     "privacy policy", "privacy", "terms", "terms of service", "terms and conditions",
-    "cookie policy", "cookies", "legal", "security", "help", "help center", "support",
-    "settings", "account settings", "turn off", "learn more", "sign in", "log in",
+    "cookie policy", "cookies", "legal", "security", "help", "help center", "help centre",
+    "support", "settings", "account settings", "turn off", "learn more", "sign in", "log in",
     "here", "click here", "update preferences", "download app", "linkedin", "indeed",
     "naukri", "glassdoor", "upwork", "wellfound", "edit alert", "accessibility",
-    "indeed terms of service", "user agreement", "about us", "contact us",
+    "indeed terms of service", "user agreement", "about us", "contact us", "contact indeed",
+    "learn how to avoid scams", "avoid scams", "this is a bad match", "bad match",
+    "good match", "indeed resume", "recent work experience", "minimum base pay",
+    "location", "pause these emails", "view message", "reply", "report this message",
+    "report this message on indeed.", "report job", "apply now", "view job", "see job",
+    "read more", "view article", "read article", "get started", "rate your experience",
+    "my applications", "my jobs", "update resume", "upload resume", "edit profile",
 }
+
+_SKIP_TITLE_RE = re.compile(
+    r"(^(\d+\s+)?reviews?$|^contact\s+|^learn\s+how\s+to\b|^report\s+this\b|^pause\s+these\b|"
+    r"^view\s+(message|all|more|article|job|details)$|^read\s+(more|article|guide)$|"
+    r"^this\s+is\s+a\s+(bad|good)\s+match$|^unsubscribe|^manage\s+|^edit\s+(alert|profile)|"
+    r"^update\s+(resume|preferences|profile)|^minimum\s+base\s+pay$|^recent\s+work\s+experience$|"
+    r"^indeed\s+resume$|^help\s+cent(er|re)$|^location$|^fraud\s+alert|^scam\s+warning|"
+    r"^how\s+to\s+avoid\s+scams|^career\s+advice|^see\s+all\s+|^click\s+here)",
+    re.I,
+)
 
 
 def _decode_mime_str(val: str) -> str:
@@ -87,13 +129,23 @@ def _is_job_url(url: str, url_hints: tuple[str, ...]) -> bool:
     if not url or not url.startswith(("http://", "https://")):
         return False
     low = url.lower()
-    if any(skip in low for skip in (
-        "unsubscribe", "preferences", "privacy", "optout", "mailto:", "/help",
-        "/legal", "terms-of-service", "/tos", "cookies", "security.", "support.",
-        "indeed.com/legal", "indeed.com/help",
-    )):
+    if any(skip in low for skip in _SKIP_URL_SUBSTRINGS):
         return False
     return any(hint.lower() in low for hint in url_hints)
+
+
+def _is_valid_job_title(title: str) -> bool:
+    t = (title or "").strip()
+    if len(t) < 4:
+        return False
+    if t.lower() in _SKIP_LINK_TEXT:
+        return False
+    if _SKIP_TITLE_RE.search(t):
+        return False
+    # Reject bare punctuation/numbers or single short acronym noise like "ADV"
+    if len(t.split()) == 1 and len(t) < 5:
+        return False
+    return True
 
 
 def parse_job_alert_email(
@@ -104,6 +156,8 @@ def parse_job_alert_email(
     max_items: int = 12,
 ) -> list[DiscoveredJob]:
     """Extract clean DiscoveredJob leads from an official job-alert email (pure function, testable offline)."""
+    if subject and _SKIP_SUBJECT_RE.search(subject):
+        return []
     detected = _detect_platform(sender, subject, html_body or text_body)
     if not detected:
         return []
@@ -118,7 +172,7 @@ def parse_job_alert_email(
             if href in seen_urls or not _is_job_url(href, url_hints):
                 continue
             title = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip()
-            if len(title) < 4 or title.lower() in _SKIP_LINK_TEXT:
+            if not _is_valid_job_title(title):
                 continue
             if len(title) > 160:
                 title = title[:160]
@@ -143,7 +197,8 @@ def parse_job_alert_email(
                     title, company = parts[0], parts[1]
 
             loc_hint = "Remote (check eligibility)" if "remote" in f"{title} {snippet}".lower() else f"See {slug.title()} listing"
-            desc = f"[Imported from official {slug.title()} job-alert email: {subject}]\n{snippet or title}"
+            # Do NOT inject raw email subject into description (avoids matching footer/safety links on subject keywords)
+            desc = snippet or title
             seen_urls.add(href)
             jobs.append(
                 DiscoveredJob(
@@ -166,12 +221,14 @@ def parse_job_alert_email(
 
     # Fallback: plain-text URL extraction if no HTML links matched
     if not jobs and text_body:
+        clean_subj = re.sub(r"^(fwd:|re:)\s*", "", subject or "", flags=re.I).strip()
+        if not _is_valid_job_title(clean_subj):
+            return []
         urls = re.findall(r"https?://[^\s<>\"')]+", text_body)
         for u in urls:
             if u in seen_urls or not _is_job_url(u, url_hints):
                 continue
             seen_urls.add(u)
-            clean_subj = re.sub(r"^(fwd:|re:)\s*", "", subject or "", flags=re.I).strip()
             jobs.append(
                 DiscoveredJob(
                     platform=slug,

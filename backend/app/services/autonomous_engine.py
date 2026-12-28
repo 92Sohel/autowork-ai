@@ -18,7 +18,7 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import desc
+from sqlalchemy import and_, desc, or_
 from sqlalchemy.orm import Session
 
 from app.core.logging import log_activity, logger
@@ -85,7 +85,7 @@ async def _ensure_prepared_application(db: Session, job: Job, resume: Resume | N
 
 async def run_hybrid_autonomous_cycle(
     db: Session,
-    limit: int = 25,
+    limit: int = 40,
     include_samples: bool = False,
 ) -> dict[str, Any]:
     """Execute one full hybrid autonomous evaluation, auto-apply, and manual-alert cycle."""
@@ -95,9 +95,37 @@ async def run_hybrid_autonomous_cycle(
         return await _run_hybrid_autonomous_cycle_inner(db, limit=limit, include_samples=include_samples)
 
 
+def _select_jobs_round_robin_by_platform(candidates: list[Job], limit: int) -> list[Job]:
+    """Pick highest-scoring jobs fairly across EVERY platform so no single site starves the rest."""
+    buckets: dict[str, list[Job]] = {}
+    for j in candidates:
+        buckets.setdefault(j.platform or "unknown", []).append(j)
+    # Order platforms by their single best candidate's match score first
+    plat_order = sorted(
+        buckets.keys(),
+        key=lambda slug: float(buckets[slug][0].match.overall_score or 0.0) if buckets[slug][0].match else 0.0,
+        reverse=True,
+    )
+    selected: list[Job] = []
+    idx = 0
+    while len(selected) < limit:
+        added_any = False
+        for slug in plat_order:
+            b = buckets[slug]
+            if idx < len(b):
+                selected.append(b[idx])
+                added_any = True
+                if len(selected) >= limit:
+                    break
+        if not added_any:
+            break
+        idx += 1
+    return selected
+
+
 async def _run_hybrid_autonomous_cycle_inner(
     db: Session,
-    limit: int = 25,
+    limit: int = 40,
     include_samples: bool = False,
 ) -> dict[str, Any]:
     cfg = db.query(AutomationSettings).filter(AutomationSettings.id == 1).first()
@@ -113,16 +141,50 @@ async def _run_hybrid_autonomous_cycle_inner(
 
     plat_map = {p.slug: p for p in db.query(PlatformIntegration).all()}
 
-    skip_statuses = {"SUCCESSFULLY_SUBMITTED", "EXPIRED", "DUPLICATE_REFERENCE", "SUSPICIOUS"}
-    q = (
+    # Never re-starve the batch with already-submitted, expired, duplicate, suspicious, or already-blocked listings
+    skip_statuses = {
+        "SUCCESSFULLY_SUBMITTED",
+        "EXPIRED",
+        "DUPLICATE_REFERENCE",
+        "SUSPICIOUS",
+        "CAPTCHA_BLOCKED",
+        "LOGIN_REQUIRED",
+        "UNSUPPORTED_APPLICATION",
+    }
+    notified_q = (
+        db.query(Job)
+        .join(JobMatch, Job.id == JobMatch.job_id)
+        .filter(
+            Job.opportunity_status == "MANUAL_APPLICATION_REQUIRED",
+            Job.manual_alert_sent_at.is_not(None),
+        )
+    )
+    if not include_samples:
+        notified_q = notified_q.filter(Job.is_sample.is_(False))
+    already_notified_count = notified_q.count()
+
+    base_q = (
         db.query(Job)
         .join(JobMatch, Job.id == JobMatch.job_id)
         .filter(~Job.opportunity_status.in_(skip_statuses))
+        .filter(
+            or_(
+                Job.opportunity_status != "MANUAL_APPLICATION_REQUIRED",
+                Job.manual_alert_sent_at.is_(None),
+            )
+        )
     )
     if not include_samples:
-        q = q.filter(Job.is_sample.is_(False))
-    # Process HIGHEST match score jobs FIRST so top opportunities are always applied first!
-    jobs = q.order_by(desc(JobMatch.overall_score), desc(Job.discovered_at)).limit(limit).all()
+        base_q = base_q.filter(Job.is_sample.is_(False))
+    low_score_count = base_q.filter(JobMatch.overall_score <= manual_threshold).count()
+    # Pull eligible (> manual_threshold) pool ordered highest match score first, then round-robin across ALL platforms!
+    pool = (
+        base_q.filter(and_(JobMatch.overall_score > manual_threshold))
+        .order_by(desc(JobMatch.overall_score), desc(Job.discovered_at))
+        .limit(max(limit * 6, 200))
+        .all()
+    )
+    jobs = _select_jobs_round_robin_by_platform(pool, limit)
 
     summary: dict[str, Any] = {
         "ok": True,
@@ -130,18 +192,22 @@ async def _run_hybrid_autonomous_cycle_inner(
         "manual_alert_threshold": manual_threshold,
         "auto_apply_threshold": auto_threshold,
         "inspected": len(jobs),
+        "platforms_attempted": [],
         "auto_submitted": 0,
         "manual_alerts_sent": 0,
         "blocked_captcha": 0,
         "blocked_login": 0,
         "failed": 0,
         "prepared_only": 0,
-        "skipped_low_score": 0,
-        "skipped_already_notified": 0,
+        "skipped_low_score": low_score_count,
+        "skipped_already_notified": already_notified_count,
         "skipped_daily_cap": 0,
     }
+    seen_platforms: set[str] = set()
 
     for job in jobs:
+        if job.platform:
+            seen_platforms.add(job.platform)
         match = job.match
         if not match:
             continue
@@ -277,9 +343,12 @@ async def _run_hybrid_autonomous_cycle_inner(
             )
             summary["manual_alerts_sent"] += 1
 
+    summary["platforms_attempted"] = sorted(seen_platforms)
     log_activity(
         db, "autonomous", "cycle_complete",
-        f"Hybrid autonomous cycle: {summary['auto_submitted']} auto-submitted, "
+        f"Hybrid autonomous cycle across {len(seen_platforms)} platform(s) "
+        f"({', '.join(summary['platforms_attempted']) or 'none'}): "
+        f"{summary['auto_submitted']} auto-submitted, "
         f"{summary['manual_alerts_sent']} manual alert(s) emailed, "
         f"{summary['blocked_captcha']} CAPTCHA, {summary['blocked_login']} login, {summary['failed']} failed.",
         metadata=summary,
