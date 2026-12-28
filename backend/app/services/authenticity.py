@@ -40,6 +40,10 @@ _TRUSTED_DOMAINS = {
     "workatastartup.com", "google.com", "arc.dev", "flexiple.com", "gun.io",
     "truelancer.com", "guru.com", "peopleperhour.com", "workana.com", "remote.co",
     "dynamitejobs.com", "nodesk.co", "justremote.co", "crossover.com", "hiring.cafe",
+    "4dayweek.io", "arbeitnow.com", "realworkfromanywhere.com", "cryptojobslist.com",
+    "python.org", "authenticjobs.com", "golangprojects.com", "jobs.wordpress.net",
+    "landing.jobs", "news.ycombinator.com", "job-boards.greenhouse.io", "jobs.ashbyhq.com",
+    "gitlab.com", "canonical.com", "supabase.com", "linear.app", "openai.com",
 }
 
 _SHORTENER_DOMAINS = {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "cutt.ly", "is.gd", "rb.gy"}

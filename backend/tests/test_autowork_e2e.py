@@ -257,7 +257,13 @@ def test_all_100_pdf_platforms_and_apply_links(client: TestClient, auth_headers:
     resp = client.get("/api/platforms", headers=auth_headers)
     assert resp.status_code == 200
     items = resp.json()["items"]
-    pdf_items = [p for p in items if p["slug"] != "mock_portal"]
+    extra_open_slugs = {
+        "arbeitnow", "realworkfromanywhere", "landing_jobs", "hn_jobs",
+        "cryptojobslist", "python_org", "authenticjobs", "golangprojects",
+        "wordpress_jobs", "greenhouse_gitlab", "greenhouse_canonical",
+        "ashby_linear", "ashby_supabase", "ashby_openai",
+    }
+    pdf_items = [p for p in items if p["slug"] != "mock_portal" and p["slug"] not in extra_open_slugs]
     assert len(pdf_items) == 100, f"Expected 100 PDF platforms, got {len(pdf_items)}"
 
     by_cat = {}
@@ -274,6 +280,13 @@ def test_all_100_pdf_platforms_and_apply_links(client: TestClient, auth_headers:
         "specialist": 18,
     }
     assert sum(1 for p in pdf_items if p["is_starter_shortlist"]) == 19
+
+    # Verify all 14 new open API/RSS/ATS connectors are live and total working integrations >= 25
+    extra_items = [p for p in items if p["slug"] in extra_open_slugs]
+    assert len(extra_items) == 14
+    assert all(p["integration_status"] in ("working_api", "working_rss") and p["enabled"] for p in extra_items)
+    working_total = sum(1 for p in items if p["integration_status"] in ("working_api", "working_rss"))
+    assert working_total >= 25
 
     # Every job and application includes clickable apply_url
     jobs = client.get("/api/jobs?page_size=20", headers=auth_headers).json()["items"]
