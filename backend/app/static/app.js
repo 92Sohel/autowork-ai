@@ -248,6 +248,7 @@ async function renderOverview(el, ov) {
       <div class="card stat-card"><div class="stat-label">Total Opportunities</div><div class="stat-value">${m.total_opportunities}</div><div class="stat-sub">${m.remote_opportunities} confirmed remote</div></div>
       <div class="card stat-card"><div class="stat-label">Eligible High-Matches</div><div class="stat-value" style="color:var(--success)">${m.eligible_opportunities}</div><div class="stat-sub">India/Worldwide eligible</div></div>
       <div class="card stat-card"><div class="stat-label">Applications Prepared</div><div class="stat-value" style="color:var(--info)">${m.applications_prepared}</div><div class="stat-sub">${m.applications_submitted} verified submitted</div></div>
+      <div class="card stat-card" style="cursor:pointer" onclick="state.trackerTab='auto_submitted';navigate('tracker')"><div class="stat-label">Autonomously Submitted</div><div class="stat-value" style="color:var(--success)">${m.autonomous_submitted || 0}</div><div class="stat-sub">${m.autonomous_attempted || 0} auto-attempted · view history →</div></div>
       <div class="card stat-card"><div class="stat-label">Interviews</div><div class="stat-value">${m.interviews}</div><div class="stat-sub">${m.offers} offer(s)</div></div>
       <div class="card stat-card"><div class="stat-label">Failed Tasks</div><div class="stat-value" style="color:${m.failed_automation_tasks ? "var(--danger)" : "inherit"}">${m.failed_automation_tasks}</div><div class="stat-sub">${m.queued_tasks} queued in background</div></div>
       <div class="card stat-card"><div class="stat-label">Integrations</div><div class="stat-value">${p.working_api + p.working_rss} / ${p.total}</div><div class="stat-sub">${p.working_api} API · ${p.working_rss} RSS · ${p.manual_only} manual</div></div>
@@ -869,32 +870,60 @@ async function renderMatching(el) {
   });
 }
 
-// ==================== 7. APPLICATION TRACKER ====================
+// ==================== 7. APPLICATION TRACKER & AUTONOMOUS HISTORY ====================
 async function renderTracker(el) {
-  const data = await api("/api/applications?page_size=50");
+  const tab = state.trackerTab || "all";
+  const [data, autoHist] = await Promise.all([
+    api("/api/applications?page_size=100"),
+    api("/api/applications/autonomous-history?limit=100"),
+  ]);
+  const s = autoHist.summary || {};
+  let rows = data.items || [];
+  if (tab === "auto_submitted") rows = (autoHist.items || []).filter((a) => a.status === "submitted");
+  else if (tab === "auto_all") rows = autoHist.items || [];
+  else if (tab === "manual") rows = rows.filter((a) => a.mode_used !== "autonomous");
+  else if (tab === "blocked") rows = rows.filter((a) => a.status === "application_failed" || a.status === "awaiting_approval" || ["CAPTCHA_BLOCKED","LOGIN_REQUIRED","UNSUPPORTED_APPLICATION","APPLICATION_FAILED"].includes(a.job?.opportunity_status));
+
   const statuses = ["discovered","analysed","eligible","rejected","prepared","awaiting_approval","submitted","application_failed","interview","assessment","offer","rejected_by_employer","withdrawn"];
+  const tabs = [
+    ["all", `All Applications (${data.total})`],
+    ["auto_all", `Autonomous History (${s.total_auto_attempted || 0})`],
+    ["auto_submitted", `Auto-Submitted (${s.auto_submitted_total || 0})`],
+    ["manual", `Manual Queue`],
+    ["blocked", `Blocked / Failed`],
+  ];
   el.innerHTML = `
+    <div class="grid grid-4 mb-12">
+      <div class="card stat-card"><div class="stat-label">Auto-Submitted (Verified)</div><div class="stat-value" style="color:var(--success)">${s.auto_submitted_verified || 0}</div><div class="stat-sub">${s.auto_submitted_total || 0} total submitted</div></div>
+      <div class="card stat-card"><div class="stat-label">Auto-Attempted</div><div class="stat-value">${s.total_auto_attempted || 0}</div><div class="stat-sub">${s.awaiting_or_prepared || 0} prepared/awaiting</div></div>
+      <div class="card stat-card"><div class="stat-label">CAPTCHA / Login Blocked</div><div class="stat-value" style="color:var(--warning)">${(s.captcha_blocked || 0) + (s.login_required || 0)}</div><div class="stat-sub">${s.captcha_blocked || 0} CAPTCHA · ${s.login_required || 0} login</div></div>
+      <div class="card stat-card"><div class="stat-label">Unsupported / Failed</div><div class="stat-value" style="color:var(--danger)">${(s.unsupported || 0) + (s.failed || 0)}</div><div class="stat-sub">${s.unsupported || 0} unsupported · ${s.failed || 0} failed</div></div>
+    </div>
+    <div class="section-tabs">
+      ${tabs.map(([k, lbl]) => `<button class="tab-btn ${tab === k ? "active" : ""}" onclick="state.trackerTab='${k}';renderTracker($('#page-content'))">${esc(lbl)}</button>`).join("")}
+    </div>
     <div class="card">
-      <div class="card-header"><h3>Application Tracker (${data.total})</h3></div>
+      <div class="card-header"><h3>${tabs.find(([k]) => k === tab)?.[1] || "Applications"}</h3></div>
       <div class="table-wrap"><table>
-        <thead><tr><th>Job &amp; Company</th><th>Resume Used</th><th>Status</th><th>Verified</th><th>Updated</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Job &amp; Company</th><th>Mode / Outcome</th><th>Resume Used</th><th>Status</th><th>Verified</th><th>Updated</th><th>Actions</th></tr></thead>
         <tbody>
-          ${data.items.length === 0 ? `<tr><td colspan="6" class="muted">No applications prepared yet. Select an eligible job and click Prepare.</td></tr>` : ""}
-          ${data.items.map((a) => `
+          ${rows.length === 0 ? `<tr><td colspan="7" class="muted">No applications in this view yet.</td></tr>` : ""}
+          ${rows.map((a) => `
             <tr>
               <td><b>${esc(a.job?.title)}</b> ${a.job?.is_sample ? `<span class="badge badge-warning">Sample</span>` : ""}<div class="muted">${esc(a.job?.company)} · <code>${esc(a.job?.platform)}</code> · ${a.job?.match_score ?? 0}%</div></td>
+              <td><span class="badge ${a.mode_used === "autonomous" ? "badge-success" : "badge-muted"}">${esc(a.mode_used || "manual")}</span><div class="muted">${esc(a.job?.opportunity_status || "")}</div></td>
               <td>${esc(a.resume_label || "—")}</td>
               <td>
-                <select onchange="updateAppStatus(${a.id}, this.value)" style="width:160px">
-                  ${statuses.map((s) => `<option value="${s}" ${a.status===s?"selected":""}>${s.replace(/_/g," ")}</option>`).join("")}
+                <select onchange="updateAppStatus(${a.id}, this.value)" style="width:155px">
+                  ${statuses.map((st) => `<option value="${st}" ${a.status===st?"selected":""}>${st.replace(/_/g," ")}</option>`).join("")}
                 </select>
               </td>
               <td>${a.verified_submission ? `<span class="badge badge-success">Verified</span>` : `<span class="badge badge-muted">No</span>`}</td>
-              <td class="muted">${a.updated_at ? new Date(a.updated_at).toLocaleDateString() : ""}</td>
+              <td class="muted">${a.updated_at ? new Date(a.updated_at).toLocaleString() : ""}</td>
               <td><div class="row">
                 ${a.job?.apply_url ? `<a class="btn btn-sm btn-success" href="${esc(a.job.apply_url)}" target="_blank" rel="noopener noreferrer">Apply ↗</a>` : ""}
                 <button class="btn btn-sm" onclick="openAppDetail(${a.id})">Review</button>
-                <button class="btn btn-sm btn-primary" onclick="runPlaywright(${a.id})">Auto-Fill Form</button>
+                <button class="btn btn-sm btn-primary" onclick="runPlaywright(${a.id})">Auto-Apply &amp; Submit</button>
               </div></td>
             </tr>
           `).join("")}
@@ -919,10 +948,12 @@ window.openAppDetail = (id) => {
   `);
 };
 window.runPlaywright = async (id) => {
-  toast("Launching Playwright browser automation to fill form…");
+  const allowSubmit = state.mode === "autonomous" && !state.emergencyStop;
+  toast(allowSubmit ? "Launching Playwright to auto-fill AND submit…" : "Launching Playwright to fill form for review…");
   try {
-    const res = await api(`/api/applications/${id}/automate`, { method: "POST", body: { allow_submit: false } });
-    if (res.ok) toast(`Playwright filled ${res.filled_count} field(s). Status: ${res.status}`);
+    const res = await api(`/api/applications/${id}/automate`, { method: "POST", body: { allow_submit: allowSubmit } });
+    if (res.submitted) toast(`SUBMITTED & VERIFIED! Ref: ${res.external_reference || "confirmed"}`);
+    else if (res.ok) toast(`Playwright filled ${res.filled_count} field(s). Status: ${res.opportunity_status || res.status}`);
     else toast(res.reason || (res.blocked_reasons || []).join(" | "), true);
     renderTracker($("#page-content"));
   } catch (err) { toast(err.message, true); }

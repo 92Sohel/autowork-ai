@@ -56,7 +56,7 @@ Last updated: 2026-12-23
 - Platforms requiring authentication, CAPTCHAs, paid credits, or private partner APIs (LinkedIn, Indeed, Wellfound, Upwork, Fiverr, Outlier, DataAnnotation, etc.) are intentionally kept `manual_only` to honor Terms of Service and security restrictions.
 
 ## Tested Integrations
-- `backend/tests/test_autowork_e2e.py` — **15 / 15 PASSED** (5.63s) covering:
+- `backend/tests/test_autowork_e2e.py` — **16 / 16 PASSED** (9.50s) covering:
   - Health check, JWT login, invalid password rejection, protected endpoint 401 guard, dashboard `/` delivery.
   - Upload validation (`.exe` rejected, fake `.pdf` magic-bytes rejected, path traversal sanitized) and prompt-injection detection.
   - Deterministic remote-only & India eligibility (`India`, `Worldwide`, `APAC` accepted; `hybrid`, `onsite`, `US-only` hard-rejected).
@@ -72,6 +72,7 @@ Last updated: 2026-12-23
   - Hybrid Autonomous Execution Engine (`autonomous_engine.py`): chained into scheduler after every `discover_jobs` cycle, on-demand `POST /api/automation/run-autonomous-now`, `manual_alert_min_score` (default `50%`) sending deduplicated 12-field alerts + attached resume for manual-only platforms (LinkedIn, Indeed, Wellfound, Upwork, Fiverr, Outlier, DataAnnotation, Naukri, etc.), autonomous Playwright submission on verified open forms respecting daily caps and all safety gates.
   - Legitimate read-only **Gmail IMAP Job-Alert Reader** (`email_alert_ingestion.py`): parses official job-alert emails from LinkedIn, Indeed, Wellfound, Naukri, Foundit, Glassdoor, Upwork, Freelancer, Internshala, Instahyre, Cutshort, Hirist, Outlier, DataAnnotation, OneForma, CrowdGen, TELUS Digital, and uTest; chained into scheduled discovery + on-demand `POST /api/notifications/ingest-job-alerts`.
   - **Multi-Provider Free-Tier AI Router** (`llm_providers.py`): supports **Google Gemini**, **Groq**, **OpenRouter (`:free`)**, **Mistral AI**, **Cerebras**, **GitHub Models**, **SambaNova**, **NVIDIA NIM**, **Custom OpenAI-compatible**, and **Ollama** with Fernet-encrypted multi-key storage, zero plaintext leakage, and automatic failover across configured providers (`429`/error → next provider).
+  - **Autonomous Submission History & Silent Windows Auto-Start**: 1-hop Apply/ATS link follower (`browser_automation.py`), `asyncio.Lock()` overlap protection + highest-score-first processing (`autonomous_engine.py`), Indeed/footer link filtering, `GET /api/applications/autonomous-history` + dedicated Tracker tabs & Overview KPI, and silent Windows Startup scripts (`scripts/start_autowork.vbs`, `scripts/install_autostart.ps1`).
 - Live external API/RSS discovery and headless Chromium Playwright execution were not executed inside the offline sandbox; run them directly on a networked host or Docker container (see README).
 
 ## Known Limitations

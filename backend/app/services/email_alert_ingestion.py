@@ -48,9 +48,12 @@ PLATFORM_ALERT_RULES: list[tuple[str, tuple[str, ...], tuple[str, ...], bool]] =
 
 _SKIP_LINK_TEXT = {
     "unsubscribe", "manage alerts", "manage your alerts", "view all jobs", "see all jobs",
-    "privacy policy", "terms", "help", "settings", "turn off", "learn more", "sign in",
-    "log in", "here", "click here", "update preferences", "download app", "linkedin",
-    "indeed", "naukri", "glassdoor", "upwork", "wellfound", "edit alert",
+    "privacy policy", "privacy", "terms", "terms of service", "terms and conditions",
+    "cookie policy", "cookies", "legal", "security", "help", "help center", "support",
+    "settings", "account settings", "turn off", "learn more", "sign in", "log in",
+    "here", "click here", "update preferences", "download app", "linkedin", "indeed",
+    "naukri", "glassdoor", "upwork", "wellfound", "edit alert", "accessibility",
+    "indeed terms of service", "user agreement", "about us", "contact us",
 }
 
 
@@ -84,7 +87,11 @@ def _is_job_url(url: str, url_hints: tuple[str, ...]) -> bool:
     if not url or not url.startswith(("http://", "https://")):
         return False
     low = url.lower()
-    if any(skip in low for skip in ("unsubscribe", "preferences", "privacy", "optout", "mailto:", "/help")):
+    if any(skip in low for skip in (
+        "unsubscribe", "preferences", "privacy", "optout", "mailto:", "/help",
+        "/legal", "terms-of-service", "/tos", "cookies", "security.", "support.",
+        "indeed.com/legal", "indeed.com/help",
+    )):
         return False
     return any(hint.lower() in low for hint in url_hints)
 

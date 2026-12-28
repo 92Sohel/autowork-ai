@@ -621,3 +621,30 @@ def test_multi_provider_ai_router_encryption_and_auto_fallback(client: TestClien
         },
         headers=auth_headers,
     )
+
+
+def test_autonomous_history_and_imap_footer_filter(client: TestClient, auth_headers: dict):
+    from app.services.email_alert_ingestion import parse_job_alert_email
+
+    # Footer "Terms of Service" link from Indeed MUST be ignored
+    ignored = parse_job_alert_email(
+        sender="Indeed <alert@indeed.com>",
+        subject="New jobs",
+        html_body='<a href="https://www.indeed.com/legal?hl=en">Indeed Terms of Service</a>',
+    )
+    assert ignored == []
+
+    # Dedicated autonomous history API returns structured summary & items
+    hist = client.get("/api/applications/autonomous-history", headers=auth_headers)
+    assert hist.status_code == 200
+    body = hist.json()
+    assert "total_auto_attempted" in body["summary"]
+    assert "auto_submitted_verified" in body["summary"]
+    assert "captcha_blocked" in body["summary"]
+    assert "login_required" in body["summary"]
+    assert isinstance(body["items"], list)
+
+    # Overview includes autonomous KPI fields
+    ov = client.get("/api/overview", headers=auth_headers).json()
+    assert "autonomous_submitted" in ov["metrics"]
+    assert "autonomous_attempted" in ov["metrics"]

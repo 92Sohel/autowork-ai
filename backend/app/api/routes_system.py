@@ -119,6 +119,8 @@ async def get_overview(db: Session = Depends(get_db), _: User = Depends(get_curr
             "sample_opportunities": sample_jobs,
             "applications_prepared": app_counts["prepared"] + app_counts["awaiting_approval"],
             "applications_submitted": app_counts["submitted"],
+            "autonomous_submitted": db.query(Application).filter(Application.mode_used == "autonomous", Application.status == "submitted").count(),
+            "autonomous_attempted": db.query(Application).filter(Application.mode_used == "autonomous").count(),
             "interviews": app_counts["interview"],
             "offers": app_counts["offer"],
             "failed_automation_tasks": failed_tasks + app_counts["application_failed"],

@@ -83,13 +83,54 @@ def _serialize_app(a: Application) -> dict[str, Any]:
             "is_sample": job.is_sample,
             "match_score": job.match.overall_score if job.match else 0.0,
             "match_category": job.match.category if job.match else "unknown",
+            "opportunity_status": job.opportunity_status or "DISCOVERED",
+            "failure_reason": job.failure_reason or "",
         } if job else None,
+    }
+
+
+@router.get("/applications/autonomous-history")
+def get_autonomous_history(
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    """Dedicated history of autonomous application attempts, verified submissions, and blockers."""
+    rows = (
+        db.query(Application)
+        .join(Job, Application.job_id == Job.id)
+        .filter(Application.mode_used == "autonomous")
+        .order_by(desc(Application.updated_at))
+        .limit(limit)
+        .all()
+    )
+    auto_submitted = sum(1 for a in rows if a.status == "submitted" and a.verified_submission)
+    submitted_any = sum(1 for a in rows if a.status == "submitted")
+    captcha_blocked = sum(1 for a in rows if a.job and a.job.opportunity_status == "CAPTCHA_BLOCKED")
+    login_required = sum(1 for a in rows if a.job and a.job.opportunity_status == "LOGIN_REQUIRED")
+    unsupported = sum(1 for a in rows if a.job and a.job.opportunity_status == "UNSUPPORTED_APPLICATION")
+    failed = sum(1 for a in rows if a.status == "application_failed" or (a.job and a.job.opportunity_status == "APPLICATION_FAILED"))
+    awaiting = sum(1 for a in rows if a.status in ("prepared", "awaiting_approval"))
+
+    return {
+        "summary": {
+            "total_auto_attempted": len(rows),
+            "auto_submitted_verified": auto_submitted,
+            "auto_submitted_total": submitted_any,
+            "captcha_blocked": captcha_blocked,
+            "login_required": login_required,
+            "unsupported": unsupported,
+            "failed": failed,
+            "awaiting_or_prepared": awaiting,
+        },
+        "items": [_serialize_app(a) for a in rows],
     }
 
 
 @router.get("/applications")
 def list_applications(
     status: str = "",
+    mode_used: str = "",
     q: str = "",
     page: int = Query(1, ge=1),
     page_size: int = Query(30, ge=1, le=100),
@@ -99,6 +140,8 @@ def list_applications(
     query = db.query(Application).join(Job, Application.job_id == Job.id)
     if status:
         query = query.filter(Application.status == status)
+    if mode_used:
+        query = query.filter(Application.mode_used == mode_used)
     if q:
         like = f"%{q}%"
         query = query.filter((Job.title.ilike(like)) | (Job.company.ilike(like)) | (Job.platform.ilike(like)))

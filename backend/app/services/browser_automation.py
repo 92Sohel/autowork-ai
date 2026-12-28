@@ -206,23 +206,86 @@ async def run_application_automation(
                 }
 
             # Read and map form inputs
-            controls = await page.query_selector_all("input, textarea, select")
+            async def _collect_visible_controls(pg):
+                all_c = await pg.query_selector_all("input, textarea, select")
+                vis = []
+                for el in all_c:
+                    it = (await el.get_attribute("type") or "text").lower()
+                    if it in {"hidden", "submit", "button", "reset", "search"}:
+                        continue
+                    if await el.is_visible():
+                        vis.append(el)
+                return vis
+
+            controls = await _collect_visible_controls(page)
+
+            # Smart 1-hop follow: if landed on a job description page with no form inputs,
+            # follow a clear "Apply" link to the real employer ATS form (Greenhouse, Lever, Ashby, etc.)
+            if not controls:
+                apply_link = await page.evaluate("""() => {
+                    const re = /^(apply(\\s+now|\\s+for\\s+this\\s+(job|position|role)|\\s+on\\s+company\\s+site|\\s+directly|\\s+here)?|start\\s+application)$/i;
+                    const links = Array.from(document.querySelectorAll('a[href]'));
+                    for (const a of links) {
+                        const txt = (a.innerText || a.getAttribute('aria-label') || '').trim();
+                        const href = a.href || '';
+                        if (!href.startsWith('http')) continue;
+                        if (/mailto:|unsubscribe|privacy|terms|login|signin|signup/i.test(href)) continue;
+                        if (re.test(txt) || /greenhouse\\.io|lever\\.co|ashbyhq\\.com|workable\\.com|breezy\\.hr|smartrecruiters\\.com/i.test(href)) {
+                            return href;
+                        }
+                    }
+                    return null;
+                }""")
+                if apply_link and apply_link != target_url:
+                    logger.info("Following Apply link from %s -> %s", target_url, apply_link)
+                    await page.goto(apply_link, wait_until="domcontentloaded")
+                    target_url = page.url
+                    body_text = await page.inner_text("body")
+                    html_text = await page.content()
+                    has_captcha = bool(_CAPTCHA_RE.search(body_text) or _CAPTCHA_RE.search(html_text))
+                    has_login = bool(_LOGIN_RE.search(body_text)) or bool(await page.query_selector('input[type="password"]'))
+                    if has_captcha:
+                        blocked_reasons.append("CAPTCHA or bot verification detected on application portal — paused for manual completion.")
+                    if has_login:
+                        blocked_reasons.append("Login / authentication required on application portal — sign in and apply manually.")
+                    if _PAYMENT_RE.search(body_text) and not (cfg and cfg.allow_paid_credits):
+                        blocked_reasons.append("Paid application credits or payment prompt detected — blocked by policy.")
+                    if _LEGAL_RE.search(body_text) and (not cfg or cfg.require_approval_for_legal):
+                        blocked_reasons.append("Legal declaration / signature detected — requires explicit manual approval.")
+                    if blocked_reasons:
+                        await page.screenshot(path=str(screenshot_path), full_page=True)
+                        await browser.close()
+                        job.opportunity_status = "CAPTCHA_BLOCKED" if has_captcha else ("LOGIN_REQUIRED" if has_login else "MANUAL_APPLICATION_REQUIRED")
+                        job.failure_reason = " | ".join(blocked_reasons)
+                        job.direct_application_url = target_url
+                        job.manual_action_required = "Open the direct application URL in your browser and complete the blocked step manually."
+                        application.status = "awaiting_approval"
+                        application.blocked_reason = job.failure_reason
+                        application.screenshot_path = str(screenshot_path)
+                        db.commit()
+                        return {
+                            "ok": False,
+                            "status": application.status,
+                            "opportunity_status": job.opportunity_status,
+                            "blocked_reasons": blocked_reasons,
+                            "manual_action_required": job.manual_action_required,
+                            "screenshot_path": str(screenshot_path),
+                        }
+                    controls = await _collect_visible_controls(page)
+
             for el in controls:
                 tag = await el.evaluate("el => el.tagName.toLowerCase()")
                 itype = (await el.get_attribute("type") or "text").lower()
-                if itype in {"hidden", "submit", "button", "reset"}:
-                    continue
-                if not await el.is_visible():
-                    continue
                 name_attr = await el.get_attribute("name") or ""
                 id_attr = await el.get_attribute("id") or ""
+                aria_attr = await el.get_attribute("aria-label") or ""
                 placeholder = await el.get_attribute("placeholder") or ""
                 label_text = ""
                 if id_attr:
                     lbl = await page.query_selector(f'label[for="{id_attr}"]')
                     if lbl:
                         label_text = (await lbl.inner_text()).strip()
-                hint = " ".join([label_text, name_attr, placeholder, id_attr]).strip()
+                hint = " ".join([label_text, aria_attr, name_attr, placeholder, id_attr]).strip()
 
                 if itype == "file":
                     if Path(resume.file_path).exists():
@@ -262,7 +325,7 @@ async def run_application_automation(
                     confirm_shot = screenshot_dir / f"app_{application.id}_confirmed.png"
                     await page.screenshot(path=str(confirm_shot), full_page=True)
                     screenshot_path = confirm_shot
-                    if re.search(r"(application\s+(?:submitted|received)|thank\s+you\s+for\s+applying|confirmation\s*#)", confirm_text, re.I):
+                    if re.search(r"(application\s+(?:submitted|received|complete)|thank\s+you\s+for\s+(?:applying|your\s+application)|we\s+have\s+received\s+your\s+application|successfully\s+applied|confirmation\s*#)", confirm_text, re.I):
                         submitted = True
                         ref_m = re.search(r"(?:reference|confirmation)\s*(?:#|id|code)?\s*[:#]?\s*([A-Z0-9-]{5,30})", confirm_text, re.I)
                         external_ref = ref_m.group(1) if ref_m else ""

@@ -14,9 +14,11 @@ Runs automatically after every discovery cycle (or on demand):
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 
+from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.core.logging import log_activity, logger
@@ -24,9 +26,12 @@ from app.models.models import (
     Application,
     AutomationSettings,
     Job,
+    JobMatch,
     PlatformIntegration,
     Resume,
 )
+
+_CYCLE_LOCK = asyncio.Lock()
 from app.services.browser_automation import run_application_automation
 from app.services.document_generator import generate_cover_letter, generate_freelance_proposal
 from app.services.notification_service import (
@@ -84,6 +89,17 @@ async def run_hybrid_autonomous_cycle(
     include_samples: bool = False,
 ) -> dict[str, Any]:
     """Execute one full hybrid autonomous evaluation, auto-apply, and manual-alert cycle."""
+    if _CYCLE_LOCK.locked():
+        return {"ok": False, "error": "An autonomous cycle is already running — skipping overlapping run."}
+    async with _CYCLE_LOCK:
+        return await _run_hybrid_autonomous_cycle_inner(db, limit=limit, include_samples=include_samples)
+
+
+async def _run_hybrid_autonomous_cycle_inner(
+    db: Session,
+    limit: int = 25,
+    include_samples: bool = False,
+) -> dict[str, Any]:
     cfg = db.query(AutomationSettings).filter(AutomationSettings.id == 1).first()
     if not cfg:
         return {"ok": False, "error": "Automation settings not initialized."}
@@ -98,10 +114,15 @@ async def run_hybrid_autonomous_cycle(
     plat_map = {p.slug: p for p in db.query(PlatformIntegration).all()}
 
     skip_statuses = {"SUCCESSFULLY_SUBMITTED", "EXPIRED", "DUPLICATE_REFERENCE", "SUSPICIOUS"}
-    q = db.query(Job).filter(~Job.opportunity_status.in_(skip_statuses))
+    q = (
+        db.query(Job)
+        .join(JobMatch, Job.id == JobMatch.job_id)
+        .filter(~Job.opportunity_status.in_(skip_statuses))
+    )
     if not include_samples:
         q = q.filter(Job.is_sample.is_(False))
-    jobs = q.order_by(Job.discovered_at.desc()).limit(limit).all()
+    # Process HIGHEST match score jobs FIRST so top opportunities are always applied first!
+    jobs = q.order_by(desc(JobMatch.overall_score), desc(Job.discovered_at)).limit(limit).all()
 
     summary: dict[str, Any] = {
         "ok": True,
