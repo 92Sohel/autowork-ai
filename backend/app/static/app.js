@@ -1470,13 +1470,21 @@ async function renderNotifications(el) {
 }
 
 // ==================== AI ASSISTANT CHATBOT (FULL PAGE + FLOATING WIDGET) ====================
+function fmtChatText(raw) {
+  let s = esc(raw || "");
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  return s;
+}
+
 function renderChatMessagesHtml(items) {
   if (!items || !items.length) {
-    return `<div class="chat-bubble chat-bot">Hi! I have full live visibility into your AutoWork AI platform — resumes, jobs, match &amp; authenticity scores, autonomous submission history, blockers, logs, emails, and AI providers.<br/><br/>Ask me anything (e.g. <i>"What's going on right now?"</i>, <i>"Why didn't it auto-submit?"</i>, or <i>"Run autonomous cycle"</i>).</div>`;
+    return `<div class="chat-bubble chat-bot">Hi! I have full live visibility into your AutoWork AI platform — resumes, jobs, match &amp; authenticity scores, autonomous submission history, blockers, logs, emails, and AI providers.<br/><br/>Ask me anything (e.g. <em>"What's going on right now?"</em>, <em>"Why didn't it auto-submit?"</em>, or <em>"Run autonomous cycle"</em>).</div>`;
   }
   return items.map((m) => `
     <div class="chat-bubble ${m.role === "user" ? "chat-user" : "chat-bot"}">
-      <div>${esc(m.content)}</div>
+      <div>${m.role === "user" ? esc(m.content) : fmtChatText(m.content)}</div>
       ${m.role === "assistant" ? `<div class="chat-meta">${m.provider_used ? `via ${esc(m.provider_used)}` : ""}${m.action_taken?.action ? ` · action: ${esc(m.action_taken.action)}` : ""}</div>` : ""}
     </div>
   `).join("");
@@ -1492,10 +1500,20 @@ async function loadChatInto(container) {
   }
 }
 
-async function sendChatTo(text, container, inputEl) {
+let _chatBusy = false;
+async function sendChatTo(text, container, inputEl, submitBtn = null) {
   const msg = (text || "").trim();
-  if (!msg) return;
-  if (inputEl) inputEl.value = "";
+  if (!msg || _chatBusy) return;
+  _chatBusy = true;
+  if (inputEl) {
+    inputEl.value = "";
+    inputEl.disabled = true;
+  }
+  if (submitBtn) {
+    submitBtn.dataset.origLabel = submitBtn.textContent;
+    submitBtn.textContent = "Sending…";
+    submitBtn.disabled = true;
+  }
   const tempUser = document.createElement("div");
   tempUser.className = "chat-bubble chat-user";
   tempUser.textContent = msg;
@@ -1511,7 +1529,22 @@ async function sendChatTo(text, container, inputEl) {
     const ov = await api("/api/overview").catch(() => null);
     updateTopbarChips(ov);
   } catch (err) {
-    thinking.textContent = `Error: ${err.message}`;
+    const errMsg = err?.message || "Chat request failed — check that the backend server is running.";
+    thinking.className = "chat-bubble chat-bot";
+    thinking.style.borderColor = "var(--danger)";
+    thinking.style.color = "var(--danger)";
+    thinking.textContent = `Error: ${errMsg}`;
+    toast(`AI Chat error: ${errMsg}`, true);
+  } finally {
+    _chatBusy = false;
+    if (inputEl) {
+      inputEl.disabled = false;
+      inputEl.focus();
+    }
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = submitBtn.dataset.origLabel || "Send";
+    }
   }
 }
 
@@ -1536,19 +1569,20 @@ async function renderAssistant(el) {
       <div id="chat-page-msgs" class="chat-msgs" style="background:var(--bg);border-radius:10px;border:1px solid var(--border)"></div>
       <form id="chat-page-form" class="chat-input-row" style="border-top:0;padding:12px 0 0;background:transparent">
         <input id="chat-page-input" placeholder="Ask about jobs, applications, scores, errors, or say 'run discovery' / 'mark application #3 as interview'…" autocomplete="off" />
-        <button type="submit" class="btn btn-primary">Send</button>
+        <button id="chat-page-send" type="submit" class="btn btn-primary">Send</button>
       </form>
     </div>
   `;
   const box = $("#chat-page-msgs");
   const inp = $("#chat-page-input");
+  const sendBtn = $("#chat-page-send");
   await loadChatInto(box);
   $("#chat-page-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    sendChatTo(inp.value, box, inp);
+    sendChatTo(inp.value, box, inp, sendBtn);
   });
   el.querySelectorAll(".chat-qp").forEach((b) => {
-    b.addEventListener("click", () => sendChatTo(b.dataset.q, box, inp));
+    b.addEventListener("click", () => sendChatTo(b.dataset.q, box, inp, sendBtn));
   });
   $("#chat-clear-btn").addEventListener("click", async () => {
     if (!confirm("Clear chat history?")) return;
@@ -1561,7 +1595,10 @@ async function renderAssistant(el) {
 $("#chat-fab")?.addEventListener("click", async () => {
   const w = $("#chat-widget");
   w.classList.toggle("hidden");
-  if (!w.classList.contains("hidden")) await loadChatInto($("#chat-widget-msgs"));
+  if (!w.classList.contains("hidden")) {
+    await loadChatInto($("#chat-widget-msgs"));
+    $("#chat-widget-input")?.focus();
+  }
 });
 $("#chat-widget-close")?.addEventListener("click", () => $("#chat-widget")?.classList.add("hidden"));
 $("#chat-widget-expand")?.addEventListener("click", () => {
@@ -1570,7 +1607,12 @@ $("#chat-widget-expand")?.addEventListener("click", () => {
 });
 $("#chat-widget-form")?.addEventListener("submit", (e) => {
   e.preventDefault();
-  sendChatTo($("#chat-widget-input").value, $("#chat-widget-msgs"), $("#chat-widget-input"));
+  sendChatTo(
+    $("#chat-widget-input").value,
+    $("#chat-widget-msgs"),
+    $("#chat-widget-input"),
+    $("#chat-widget-form button[type='submit']"),
+  );
 });
 
 // ==================== 14. CLOUD SERVER STATUS ====================

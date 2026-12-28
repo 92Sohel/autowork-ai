@@ -681,5 +681,110 @@ def test_platform_aware_chatbot_snapshot_actions_and_history(client: TestClient,
     # History persists & clears cleanly
     hist = client.get("/api/chat/history", headers=auth_headers).json()["items"]
     assert len(hist) >= 6
+    # limit returns the NEWEST messages in chronological order (not oldest!)
+    newest = client.get("/api/chat/history?limit=2", headers=auth_headers).json()["items"]
+    assert len(newest) == 2
+    assert newest[-1]["id"] == hist[-1]["id"]
+
+    # Question-aware fallback replies specifically to "why" and "how many"
+    why_r = client.post("/api/chat", json={"message": "why did it fail?"}, headers=auth_headers).json()["message"]
+    assert "Why applications haven't submitted" in why_r["content"]
+    cnt_r = client.post("/api/chat", json={"message": "how many jobs have you applied autonomously?"}, headers=auth_headers).json()["message"]
+    assert "Autonomously submitted:" in cnt_r["content"]
+
     clr = client.delete("/api/chat/history", headers=auth_headers)
-    assert clr.status_code == 200 and clr.json()["deleted"] >= 6
+    assert clr.status_code == 200 and clr.json()["deleted"] >= 10
+
+
+def test_playwright_sync_works_on_windows_selector_event_loop(client: TestClient, auth_headers: dict):
+    """Regression test: Playwright MUST succeed under Windows SelectorEventLoop (no NotImplementedError)."""
+    import asyncio
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from app.core.database import SessionLocal
+    from app.models.models import Application, AutomationSettings, Job
+    from app.services.browser_automation import run_application_automation
+
+    form_html = b"""<!doctype html><html><body>
+      <h1>Senior Python Engineer - Apply</h1>
+      <form method="POST" action="/submit">
+        <label for="full_name">Full Name</label><input id="full_name" name="full_name" type="text" />
+        <label for="email">Email</label><input id="email" name="email" type="email" />
+        <label for="cover">Cover Letter</label><textarea id="cover" name="cover_letter"></textarea>
+        <button type="submit">Submit Application</button>
+      </form>
+    </body></html>"""
+
+    confirm_html = b"""<!doctype html><html><body>
+      <h1>Thank you for applying!</h1>
+      <p>Your application submitted successfully. Confirmation #AW-98765</p>
+    </body></html>"""
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(form_html)
+
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(ln)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(confirm_html)
+
+        def log_message(self, format, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), _Handler)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+
+    # Ensure autonomous mode is enabled
+    client.put("/api/automation/settings", json={"global_mode": "autonomous", "emergency_stop": False}, headers=auth_headers)
+
+    db = SessionLocal()
+    try:
+        apps = db.query(Application).all()
+        assert len(apps) >= 1
+        app_rec = apps[0]
+        orig_status = app_rec.status
+        orig_job_status = app_rec.job.opportunity_status if app_rec.job else "VERIFIED"
+
+        async def _run():
+            return await run_application_automation(
+                db,
+                app_rec,
+                target_url=f"http://127.0.0.1:{port}/",
+                allow_submit=True,
+            )
+
+        if sys.platform == "win32":
+            loop = asyncio.SelectorEventLoop()
+            try:
+                res = loop.run_until_complete(_run())
+            finally:
+                loop.close()
+        else:
+            res = asyncio.run(_run())
+
+        assert res["ok"] is True, f"Playwright failed under SelectorEventLoop: {res}"
+        assert res["submitted"] is True
+        assert res["opportunity_status"] == "SUCCESSFULLY_SUBMITTED"
+        assert res["external_reference"] == "AW-98765"
+        assert res["filled_count"] >= 2
+
+        # Restore fixture state
+        app_rec.status = orig_status
+        if app_rec.job:
+            app_rec.job.opportunity_status = orig_job_status
+        db.commit()
+    finally:
+        db.close()
+        srv.shutdown()
+        srv.server_close()

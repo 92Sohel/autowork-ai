@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import asc
+from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -24,7 +24,7 @@ def get_chat_history(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
-    rows = db.query(ChatMessage).order_by(asc(ChatMessage.id)).limit(limit).all()
+    rows = list(reversed(db.query(ChatMessage).order_by(desc(ChatMessage.id)).limit(limit).all()))
     return {
         "items": [
             {

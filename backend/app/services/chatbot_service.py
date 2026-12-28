@@ -282,14 +282,95 @@ async def _maybe_execute_action(db: Session, user_message: str) -> Optional[dict
     return None
 
 
-def _deterministic_fallback_answer(user_message: str, snap: dict[str, Any], action: Optional[dict[str, Any]]) -> str:
-    """Honest data-grounded answer when no LLM API provider is reachable."""
+def _deterministic_fallback_answer(
+    user_message: str,
+    snap: dict[str, Any],
+    action: Optional[dict[str, Any]],
+    llm_error: str = "",
+) -> str:
+    """Honest, question-aware data-grounded answer when no LLM API provider is reachable."""
     st = snap["settings"]
     jo = snap["jobs_overview"]
     ao = snap["applications_overview"]
     ai = snap["ai_router"]
+    low = (user_message or "").lower()
+    err_note = f"\n\n*(Note: Live LLM provider unavailable — {llm_error[:220]}. Using direct database readout.)*" if llm_error else ""
+
+    if action:
+        return (
+            f"**Action executed:** `{action['action']}`\n"
+            f"Result: `{json.dumps(action.get('result') or action.get('error'))[:500]}`"
+            + err_note
+        )
+
+    # Answer "why" / blocked / failed questions directly
+    if any(k in low for k in ("why", "fail", "block", "not apply", "didn't", "didnt", "never", "error", "stuck")):
+        recent_apps = ao.get("recent") or []
+        reasons: dict[str, int] = {}
+        for a in recent_apps:
+            if a.get("status") in ("application_failed", "awaiting_approval", "prepared"):
+                rsn = (a.get("blocked_reason") or "").strip() or (
+                    f"{a.get('opportunity_status') or a.get('status')} (no failure reason recorded)"
+                )
+                reasons[rsn[:140]] = reasons.get(rsn[:140], 0) + 1
+        lines = [
+            f"**Why applications haven't submitted automatically yet:**",
+            f"- Autonomously submitted: **{ao['autonomous_submitted']}** ({ao['autonomous_submitted_verified']} verified) out of **{ao['autonomous_attempted']}** autonomous attempts.",
+            f"- Mode: `{st['global_mode'].upper()}` | Emergency Stop: `{st['emergency_stop']}` | Auto-apply min score: `{st['min_auto_apply_score']}%`",
+        ]
+        if reasons:
+            lines.append("\n**Top recorded blockers/states in recent applications:**")
+            for rsn, cnt in sorted(reasons.items(), key=lambda x: -x[1])[:6]:
+                lines.append(f"- ({cnt}×) {rsn}")
+        else:
+            lines.append("- No recent failed/blocked application records yet — run an autonomous cycle to try eligible jobs.")
+        if st["global_mode"] != "autonomous":
+            lines.append("\nSwitch mode to **AUTONOMOUS** in Automation Settings for auto-submission.")
+        return "\n".join(lines) + err_note
+
+    # Answer "how many applied / autonomous / count" questions directly
+    if any(k in low for k in ("how many", "applied", "submitted", "count", "history", "total")):
+        lines = [
+            f"**Application & Autonomous Submission Count (live DB):**",
+            f"- **Autonomously submitted:** **{ao['autonomous_submitted']}** ({ao['autonomous_submitted_verified']} verified)",
+            f"- **Autonomous attempts recorded:** {ao['autonomous_attempted']}",
+            f"- **Manual submitted:** {ao['manual_submitted']}",
+            f"- **Total application records:** {ao['total_applications']}",
+            f"- **Total jobs preserved:** {jo['total_preserved']} ({jo['remote_confirmed']} remote, {jo['india_eligible']} India-eligible)",
+        ]
+        recent_auto = [a for a in ao.get("recent", []) if a.get("mode_used") == "autonomous"][:5]
+        if recent_auto:
+            lines.append("\n**Latest autonomous entries:**")
+            for a in recent_auto:
+                lines.append(f"- #{a['id']} {a['title']} @ {a['company']} [{a['platform']}] — `{a['status']}`" + (f" ({a['blocked_reason'][:90]})" if a.get("blocked_reason") else ""))
+        return "\n".join(lines) + err_note
+
+    # Answer top jobs / recommendations
+    if any(k in low for k in ("top", "best", "match", "recommend", "job", "opening", "should i")):
+        lines = [f"**Top Matching Jobs (resume fit score — NOT hiring probability):**"]
+        for j in snap["top_matching_jobs"][:6]:
+            lines.append(
+                f"- **#{j['id']} {j['title']}** @ {j['company']} [{j['platform']}] — Fit `{j['match_score']}%` | Auth `{j['authenticity_score']}%` | `{j['opportunity_status']}`"
+                + (f"\n  Apply: {j['apply_url']}" if j.get("apply_url") else "")
+            )
+        if not snap["top_matching_jobs"]:
+            lines.append("- No matched jobs yet. Say `run discovery` to scan remote platforms.")
+        return "\n".join(lines) + err_note
+
+    # Answer AI / SMTP / scheduler / health checks
+    if any(k in low for k in ("provider", "gemini", "ollama", "smtp", "gmail", "email", "scheduler", "health", "ai")):
+        lines = [
+            "**AI Providers, Email & Scheduler Health:**",
+            f"- **Primary AI:** `{ai['primary_provider']}` | Auto-fallback: `{ai['auto_fallback']}`",
+            f"- **Active Chain:** {', '.join(ai['active_fallback_chain']) or 'None configured'}",
+            f"- **Gmail SMTP Alerts:** {'Enabled' if st['smtp_enabled'] else 'Disabled'} (saved password: `{st['has_smtp_password']}`, to: `{st['smtp_to_email'] or 'not set'}`)",
+            f"- **Scheduler:** {'Enabled' if st['scheduler_enabled'] else 'Disabled'} (every `{st['schedule_interval_hours']}h`) | Last run: `{st['last_successful_run_at'] or 'never'}`",
+        ]
+        return "\n".join(lines) + err_note
+
+    # Default comprehensive readout
     lines = [
-        "**AutoWork AI Live Status (direct database readout — AI provider unavailable):**",
+        "**AutoWork AI Live Status (direct database readout):**",
         f"- **Mode:** `{st['global_mode'].upper()}` | Emergency Stop: `{st['emergency_stop']}` | Scheduler: `every {st['schedule_interval_hours']}h`",
         f"- **Active AI Chain:** {', '.join(ai['active_fallback_chain']) or 'None configured'}",
         f"- **Resumes:** {len(snap['resumes'])} uploaded | Unresolved conflicts: {len(snap['unresolved_conflicts'])}",
@@ -302,9 +383,7 @@ def _deterministic_fallback_answer(user_message: str, snap: dict[str, Any], acti
         lines.append("\n**Top Matching Jobs (fit score — NOT hiring probability):**")
         for j in snap["top_matching_jobs"][:5]:
             lines.append(f"- **#{j['id']} {j['title']}** @ {j['company']} [{j['platform']}] — Fit `{j['match_score']}%` | Auth `{j['authenticity_score']}%` | `{j['opportunity_status']}`")
-    if action:
-        lines.append(f"\n**Action Executed:** `{action['action']}` → `{json.dumps(action.get('result') or action.get('error'))[:400]}`")
-    return "\n".join(lines)
+    return "\n".join(lines) + err_note
 
 
 async def handle_chat_message(db: Session, user_message: str) -> dict[str, Any]:
@@ -357,8 +436,9 @@ async def handle_chat_message(db: Session, user_message: str) -> dict[str, Any]:
         if router.last_used_provider:
             provider_used = f"{router.last_used_provider}:{router.last_used_model}"
     except Exception as exc:
-        logger.warning("Chatbot LLM call failed, using deterministic DB readout: %s", exc)
-        reply_text = _deterministic_fallback_answer(msg_clean, snap, action_result)
+        err_detail = f"{type(exc).__name__}: {exc}".strip(": ")
+        logger.warning("Chatbot LLM call failed, using deterministic DB readout: %s", err_detail)
+        reply_text = _deterministic_fallback_answer(msg_clean, snap, action_result, llm_error=err_detail)
 
     bot_row = ChatMessage(
         role="assistant",
